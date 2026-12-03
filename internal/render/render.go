@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/ronan-s1/cursor-minitoo/internal/protocol"
 )
@@ -48,6 +49,11 @@ var palettes = map[protocol.Mode]palette{
 		accent: rgb{255, 190, 40},
 		bright: rgb{255, 250, 220},
 		dim:    rgb{92, 62, 12},
+	},
+	protocol.ModeMeeting: {
+		accent: rgb{186, 118, 255},
+		bright: rgb{242, 232, 255},
+		dim:    rgb{58, 30, 92},
 	},
 }
 
@@ -95,6 +101,10 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 	footer := truncate(sanitizeText(snap.Workspace), 18)
 	if mode == protocol.ModeApprove {
 		footer = "CHECK CURSOR"
+	} else if mode == protocol.ModeMeeting {
+		if footer == "" {
+			footer = "JOIN CALL"
+		}
 	} else if footer == "" {
 		if mode == protocol.ModeIdle {
 			footer = "READY"
@@ -111,13 +121,17 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 
 		// Steady border (no flashing).
 		borderColor := pal.dim
-		if mode == protocol.ModeError || mode == protocol.ModeApprove {
+		if mode == protocol.ModeError || mode == protocol.ModeApprove || mode == protocol.ModeMeeting {
 			borderColor = pal.accent
 		}
 		drawBorder(frame, borderColor)
 
 		// Header row.
-		drawText(frame, 10, 9, "CURSOR", 1, pal.bright)
+		headerTitle := "CURSOR"
+		if mode == protocol.ModeMeeting {
+			headerTitle = "CALENDAR"
+		}
+		drawText(frame, 10, 9, headerTitle, 1, pal.bright)
 		badgeW := textWidth(badge, 1)
 		drawText(frame, Width-10-badgeW, 9, badge, 1, pal.accent)
 		drawRect(frame, 10, 19, 108, 1, pal.dim)
@@ -137,7 +151,7 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 		switch mode {
 		case protocol.ModeWorking:
 			barW = 24 + int(math.Round(pulse*76))
-		case protocol.ModeDone, protocol.ModeError, protocol.ModeApprove:
+		case protocol.ModeDone, protocol.ModeError, protocol.ModeApprove, protocol.ModeMeeting:
 			barW = 100
 		case protocol.ModeIdle:
 			barW = 12
@@ -171,6 +185,11 @@ func RenderPacketFile(snap protocol.DisplaySnapshot, opts Options) ([]byte, erro
 
 func badgeFor(snap protocol.DisplaySnapshot) string {
 	switch snap.Mode {
+	case protocol.ModeMeeting:
+		if !snap.MeetingStart.IsZero() {
+			return strings.ToUpper(snap.MeetingStart.Local().Format(time.Kitchen))
+		}
+		return "SOON"
 	case protocol.ModeApprove:
 		if snap.ActiveAgents > 1 {
 			return fmt.Sprintf("%d WAIT", snap.ActiveAgents)
@@ -193,6 +212,11 @@ func badgeFor(snap protocol.DisplaySnapshot) string {
 
 func sublineFor(snap protocol.DisplaySnapshot) string {
 	switch snap.Mode {
+	case protocol.ModeMeeting:
+		if snap.Detail != "" {
+			return truncate(sanitizeText(snap.Detail), 18)
+		}
+		return "STARTING SOON"
 	case protocol.ModeApprove:
 		if snap.Detail != "" {
 			return truncate(sanitizeText(snap.Detail), 18)

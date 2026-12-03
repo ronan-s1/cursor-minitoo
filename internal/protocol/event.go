@@ -15,6 +15,7 @@ const (
 	ModeDone    Mode = "DONE"
 	ModeError   Mode = "ERROR"
 	ModeApprove Mode = "APPROVE"
+	ModeMeeting Mode = "MEETING"
 )
 
 // ParseMode normalizes a mode string (case-insensitive).
@@ -30,6 +31,8 @@ func ParseMode(s string) (Mode, bool) {
 		return ModeError, true
 	case "APPROVE":
 		return ModeApprove, true
+	case "MEETING":
+		return ModeMeeting, true
 	default:
 		return "", false
 	}
@@ -116,6 +119,7 @@ type DisplaySnapshot struct {
 	Sessions     int       `json:"sessions"`
 	Workspace    string    `json:"workspace,omitempty"`
 	Detail       string    `json:"detail,omitempty"`
+	MeetingStart time.Time `json:"meeting_start,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at"`
 	Connected    bool      `json:"connected"`
 	DryRun       bool      `json:"dry_run"`
@@ -123,7 +127,11 @@ type DisplaySnapshot struct {
 
 // VisualKey returns a comparable key covering only fields that affect rendered pixels.
 func (s DisplaySnapshot) VisualKey() string {
-	return string(s.Mode) + "|" + strings.ToUpper(s.Workspace) + "|" + strings.ToUpper(s.Detail) + "|" + itoa(s.ActiveAgents)
+	key := string(s.Mode) + "|" + strings.ToUpper(s.Workspace) + "|" + strings.ToUpper(s.Detail) + "|" + itoa(s.ActiveAgents)
+	if !s.MeetingStart.IsZero() {
+		key += "|" + s.MeetingStart.UTC().Format(time.RFC3339)
+	}
+	return key
 }
 
 func itoa(n int) string {

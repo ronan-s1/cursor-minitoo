@@ -2,10 +2,11 @@
 
 Display live Cursor Agent status and approval alerts with an animated **Clawd** pixel-art mascot on a **Divoom MiniToo** over macOS Bluetooth Classic RFCOMM.
 
-- **Animated Clawd mascot**: Distinct 128x128 RGB888 animations for `WORKING` (bouncing + sparkles), `APPROVE?` (raised arms + flashing `?` + `CHECK CURSOR`), `DONE` (happy hop + confetti), `ERROR` (shaking + `!`), and `IDLE` (sleepy eyes + floating `Z`).
+- **Animated Clawd mascot**: Distinct 128x128 RGB888 animations for `MEETING` (violet clock alert), `WORKING` (bouncing), `APPROVE?` (raised arms + `?` + `CHECK CURSOR`), `DONE` (happy hop), `ERROR` (shaking + `!`), and `IDLE` (sleepy eyes + floating `Z`).
+- **Apple Calendar meeting alerts** (`minitoo-calendar`): polls macOS EventKit (including subscribed Google Calendar `.ics` feeds) every 15s and pops up `MEETING` 1 minute before a call starts, held on screen until `minitoo ack`.
 - **Fail-open Cursor hooks** (`minitoo hook`): forwards hook events over a local Unix socket (`~/.minitoo/sock`) with a 50ms timeout and always exits `0`.
 - **Approval mirror alerts** (`minitoo hook --approve`): non-blocking hooks on `beforeShellExecution` and `beforeMCPExecution` that flash `APPROVE?` on the MiniToo when a command or MCP call stays pending past a 500ms delay (avoids flickering on fast allowlisted commands; note Cursor hooks do not distinguish approval prompts from allowlisted commands running longer than 500ms).
-- **Multi-agent aggregator daemon** (`minitoo daemon`): tracks concurrent `conversation_id` sessions with priority `APPROVE > ERROR > WORKING > DONE > IDLE`, active subagent counts, a configurable `DONE` hold timer (default `60s`), and a 5-minute stale-session TTL.
+- **Multi-agent aggregator daemon** (`minitoo daemon`): tracks concurrent `conversation_id` sessions with priority `MEETING > APPROVE > ERROR > WORKING > DONE > IDLE`, active subagent counts, a configurable `DONE` hold timer (default `60s`), and a 5-minute stale-session TTL.
 - **Silent when idle**: stays quiet over Bluetooth with zero reconnect traffic until Cursor sends a hook event (or `minitoo send`).
 - **Pure-Go zstd + native RFCOMM**: `klauspost/compress/zstd` (`1 << 17` window) with optional `--zstd-cli` fallback, framed in the Divoom `0x8b` protocol and sent via `minitoo-transport` (Swift `IOBluetooth`).
 
@@ -23,7 +24,19 @@ make test
 make install
 ```
 
-This compiles `bin/minitoo` and `bin/minitoo-transport` and installs them to `~/bin` (override with `INSTALL_DIR=/path/to/bin`).
+This compiles `bin/minitoo`, `bin/minitoo-transport`, `bin/minitoo-calendar`, and `bin/minitoo-menubar` and installs them to `~/bin` (override with `INSTALL_DIR=/path/to/bin`).
+
+To launch the macOS menu bar 1-click **Ack** button (left-click to Ack active alerts, right-click for menu):
+
+```bash
+minitoo menubar
+```
+
+To grant macOS Calendar permission once (for Apple Calendar / subscribed Google Calendar meeting alerts), run:
+
+```bash
+minitoo-calendar
+```
 
 ## Configuration
 
@@ -78,6 +91,7 @@ minitoo status
 minitoo ack
 
 # Manually test a display mode
+minitoo send --workspace Work --detail "DAILY STANDUP" MEETING
 minitoo send --workspace cursor-minitoo --agents 2 WORKING
 minitoo send --workspace cursor-minitoo --detail "CMD DEPLOY" APPROVE
 minitoo send --workspace cursor-minitoo --detail Shell ERROR

@@ -49,9 +49,13 @@ type Config struct {
 	Debounce      Duration `json:"debounce"`
 	FrameCount    int      `json:"frame_count"`
 	SpeedMs       int      `json:"speed_ms"`
-	UseZstdCLI    bool     `json:"use_zstd_cli"`
-	ZstdCLIPath   string   `json:"zstd_cli_path"`
-	DryRun        bool     `json:"dry_run"`
+	UseZstdCLI      bool     `json:"use_zstd_cli"`
+	ZstdCLIPath     string   `json:"zstd_cli_path"`
+	DryRun          bool     `json:"dry_run"`
+	CalendarEnabled bool     `json:"calendar_enabled"`
+	CalendarPath    string   `json:"calendar_path"`
+	CalendarLead    Duration `json:"calendar_lead"`
+	CalendarPoll    Duration `json:"calendar_poll"`
 }
 
 // DefaultConfigPath returns ~/.config/cursor-minitoo/config.json.
@@ -82,9 +86,12 @@ func Default() Config {
 		Debounce:    Duration{Duration: 250 * time.Millisecond},
 		FrameCount:  8,
 		SpeedMs:     125,
-		UseZstdCLI:  false,
-		ZstdCLIPath: "zstd",
-		DryRun:      false,
+		UseZstdCLI:      false,
+		ZstdCLIPath:     "zstd",
+		DryRun:          false,
+		CalendarEnabled: true,
+		CalendarLead:    Duration{Duration: 1 * time.Minute},
+		CalendarPoll:    Duration{Duration: 15 * time.Second},
 	}
 }
 
@@ -133,6 +140,7 @@ func Load(configPath string) (Config, error) {
 
 	cfg.SocketPath = ExpandHome(cfg.SocketPath)
 	cfg.TransportPath = ExpandHome(cfg.TransportPath)
+	cfg.CalendarPath = ExpandHome(cfg.CalendarPath)
 
 	return cfg, nil
 }
@@ -206,6 +214,30 @@ func applyEnv(cfg *Config) error {
 		}
 		cfg.DryRun = b
 	}
+	if v := strings.TrimSpace(os.Getenv("MINITOO_CALENDAR")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid MINITOO_CALENDAR %q: %w", v, err)
+		}
+		cfg.CalendarEnabled = b
+	}
+	if v := strings.TrimSpace(os.Getenv("MINITOO_CALENDAR_PATH")); v != "" {
+		cfg.CalendarPath = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MINITOO_CALENDAR_LEAD")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid MINITOO_CALENDAR_LEAD %q: %w", v, err)
+		}
+		cfg.CalendarLead = Duration{Duration: d}
+	}
+	if v := strings.TrimSpace(os.Getenv("MINITOO_CALENDAR_POLL")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid MINITOO_CALENDAR_POLL %q: %w", v, err)
+		}
+		cfg.CalendarPoll = Duration{Duration: d}
+	}
 	return nil
 }
 
@@ -231,6 +263,12 @@ func (c Config) Validate() error {
 	}
 	if c.Debounce.Duration < 0 {
 		return fmt.Errorf("debounce must be >= 0, got %s", c.Debounce.Duration)
+	}
+	if c.CalendarLead.Duration <= 0 {
+		return fmt.Errorf("calendar_lead must be > 0, got %s", c.CalendarLead.Duration)
+	}
+	if c.CalendarPoll.Duration <= 0 {
+		return fmt.Errorf("calendar_poll must be > 0, got %s", c.CalendarPoll.Duration)
 	}
 	return nil
 }

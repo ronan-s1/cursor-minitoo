@@ -45,6 +45,8 @@ func main() {
 		return
 	case "ack":
 		err = runAck(args)
+	case "menubar":
+		err = runMenuBar(args)
 	case "approve":
 		err = runApproveDecision(args, "allow")
 	case "deny":
@@ -80,11 +82,12 @@ Commands:
   start            Start the macOS LaunchAgent background daemon
   stop             Stop the background daemon (LaunchAgent or foreground)
   hook             Read a Cursor hook event from stdin and forward to daemon (fail-open; --approve to gate)
-  ack              Clear DONE or ERROR state on the display
+  ack              Clear MEETING, APPROVE, DONE, or ERROR state on the display
+  menubar          Launch the macOS menu bar status & 1-click Ack button
   approve          Approve the oldest pending MiniToo approval from CLI
   deny             Deny the oldest pending MiniToo approval from CLI
   status           Show current daemon and display state
-  send <MODE>      Manually set display mode (WORKING, ERROR, DONE, IDLE)
+  send <MODE>      Manually set display mode (MEETING, APPROVE, WORKING, ERROR, DONE, IDLE)
   install-hooks    Safely merge minitoo hooks into ~/.cursor/hooks.json
   uninstall-hooks  Remove minitoo hooks from ~/.cursor/hooks.json
 `)
@@ -102,6 +105,9 @@ func runDaemon(args []string) error {
 	debounce := fs.Duration("debounce", -1, "Display update debounce window (e.g. 250ms)")
 	zstdCLI := fs.Bool("zstd-cli", false, "Use zstd CLI instead of pure-Go zstd")
 	dryRun := fs.Bool("dry-run", false, "Render frames without connecting to Bluetooth")
+	noCalendar := fs.Bool("no-calendar", false, "Disable Apple Calendar meeting alerts")
+	calendarPath := fs.String("calendar-path", "", "Path to minitoo-calendar binary")
+	calendarLead := fs.Duration("calendar-lead", 0, "How early before a meeting to alert (e.g. 1m)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -137,6 +143,15 @@ func runDaemon(args []string) error {
 	}
 	if *dryRun {
 		cfg.DryRun = true
+	}
+	if *noCalendar {
+		cfg.CalendarEnabled = false
+	}
+	if *calendarPath != "" {
+		cfg.CalendarPath = config.ExpandHome(*calendarPath)
+	}
+	if *calendarLead > 0 {
+		cfg.CalendarLead = config.Duration{Duration: *calendarLead}
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -227,6 +242,61 @@ func runApproveDecision(args []string, decision string) error {
 	return nil
 }
 
+func runMenuBar(args []string) error {
+	fs := flag.NewFlagSet("menubar", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "Path to config.json")
+	socketPath := fs.String("socket", "", "Unix socket path")
+	menubarPath := fs.String("menubar-path", "", "Path to minitoo-menubar binary")
+	foreground := fs.Bool("foreground", false, "Run menu bar app in foreground")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	sock, err := resolveSocket(*cfgPath, *socketPath)
+	if err != nil {
+		return err
+	}
+	binPath, err := resolveMenuBarBinary(config.ExpandHome(*menubarPath))
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(binPath, "--socket", sock)
+	if *foreground {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		return cmd.Run()
+	}
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", binPath, err)
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Release()
+	fmt.Printf("started minitoo-menubar (pid %d)\n", pid)
+	return nil
+}
+
+func resolveMenuBarBinary(configured string) (string, error) {
+	if configured != "" {
+		if _, err := os.Stat(configured); err == nil {
+			return configured, nil
+		}
+		return "", fmt.Errorf("configured menubar binary not found: %s", configured)
+	}
+	if exe, err := os.Executable(); err == nil {
+		sibling := filepath.Join(filepath.Dir(exe), "minitoo-menubar")
+		if _, err := os.Stat(sibling); err == nil {
+			return sibling, nil
+		}
+	}
+	if p, err := exec.LookPath("minitoo-menubar"); err == nil {
+		return p, nil
+	}
+	return "", fmt.Errorf("minitoo-menubar binary not found (run `make install` or pass --menubar-path)")
+}
+
 func runAck(args []string) error {
 	fs := flag.NewFlagSet("ack", flag.ContinueOnError)
 	cfgPath := fs.String("config", "", "Path to config.json")
@@ -296,11 +366,11 @@ func runSend(args []string) error {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: minitoo send [flags] <WORKING|ERROR|DONE|IDLE>")
+		return fmt.Errorf("usage: minitoo send [flags] <MEETING|APPROVE|WORKING|ERROR|DONE|IDLE>")
 	}
 	mode, ok := protocol.ParseMode(fs.Arg(0))
 	if !ok {
-		return fmt.Errorf("invalid mode %q (expected WORKING, ERROR, DONE, or IDLE)", fs.Arg(0))
+		return fmt.Errorf("invalid mode %q (expected MEETING, APPROVE, WORKING, ERROR, DONE, or IDLE)", fs.Arg(0))
 	}
 	sock, err := resolveSocket(*cfgPath, *socketPath)
 	if err != nil {

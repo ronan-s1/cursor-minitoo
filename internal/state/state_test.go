@@ -190,3 +190,79 @@ func TestStaleSessionEviction(t *testing.T) {
 		t.Fatalf("expected IDLE after 5m stale TTL, got changed=%v snap=%+v", changed, snap)
 	}
 }
+
+func TestMeetingPriorityAboveApproveAndHeldUntilAck(t *testing.T) {
+	now := time.Date(2026, 12, 3, 14, 59, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout: 60 * time.Second,
+		StaleTTL:    5 * time.Minute,
+		Now:         func() time.Time { return now },
+	})
+
+	tracker.ApplyHook(protocol.HookEvent{ConversationID: "c1", HookEventName: "beforeSubmitPrompt", WorkspaceRoots: []string{"/code/app"}})
+	tracker.PushApproval("card-1", "c1", "app", "CMD deploy")
+	if snap := tracker.Snapshot(); snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected APPROVE before meeting, got %s", snap.Mode)
+	}
+
+	// Meeting alert must outrank APPROVE.
+	snap := tracker.SetMeeting("mtg-1@123", "Design Review", "Work", now.Add(1*time.Minute))
+	if snap.Mode != protocol.ModeMeeting || snap.Detail != "Design Review" || snap.Workspace != "Work" {
+		t.Fatalf("expected MEETING outranking APPROVE, got %+v", snap)
+	}
+
+	// Must remain held across ticks until Ack.
+	now = now.Add(3 * time.Minute)
+	snap, changed := tracker.Tick()
+	if changed || snap.Mode != protocol.ModeMeeting {
+		t.Fatalf("expected MEETING to stay held until Ack, got changed=%v snap=%+v", changed, snap)
+	}
+
+	// Ack clears MEETING and falls back to remaining state.
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected APPROVE after acking meeting, got %+v", snap)
+	}
+}
+
+func TestMeetingQueueAdvancesInOrderOnAck(t *testing.T) {
+	now := time.Date(2026, 12, 3, 14, 59, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout: 60 * time.Second,
+		StaleTTL:    5 * time.Minute,
+		Now:         func() time.Time { return now },
+	})
+
+	start1 := now.Add(1 * time.Minute)
+	start2 := now.Add(2 * time.Minute)
+
+	tracker.PushApproval("card-1", "c1", "app", "CMD deploy")
+	snap := tracker.SetMeeting("mtg-1@1", "Design Review", "Work", start1)
+	if snap.Mode != protocol.ModeMeeting || snap.Detail != "Design Review" || !snap.MeetingStart.Equal(start1) {
+		t.Fatalf("expected first meeting, got %+v", snap)
+	}
+
+	// Second meeting queues behind the first instead of overwriting it.
+	snap = tracker.SetMeeting("mtg-2@2", "1:1 Sync", "Work", start2)
+	if snap.Mode != protocol.ModeMeeting || snap.Detail != "Design Review" || snap.ActiveAgents != 2 {
+		t.Fatalf("expected first meeting still visible with queue len 2, got %+v", snap)
+	}
+
+	// Duplicate ID does not enqueue twice.
+	snap = tracker.SetMeeting("mtg-2@2", "1:1 Sync", "Work", start2)
+	if snap.ActiveAgents != 2 {
+		t.Fatalf("expected duplicate meeting ID to be ignored, got %+v", snap)
+	}
+
+	// First Ack advances to the second meeting.
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeMeeting || snap.Detail != "1:1 Sync" || !snap.MeetingStart.Equal(start2) || snap.ActiveAgents != 1 {
+		t.Fatalf("expected second meeting after first ack, got %+v", snap)
+	}
+
+	// Second Ack clears the last meeting and reveals APPROVE underneath.
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected APPROVE after acking all meetings, got %+v", snap)
+	}
+}

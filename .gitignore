@@ -1,6 +1,8 @@
 bin/
 /minitoo
 /minitoo-transport
+/minitoo-calendar
+/minitoo-menubar
 *.out
 *.test
 .DS_Store

@@ -59,3 +59,27 @@ done
 		t.Fatalf("second Send failed: %v", err)
 	}
 }
+
+func TestResolveBinaryIgnoresWorkingDirectoryBin(t *testing.T) {
+	dir := t.TempDir()
+	localBinDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(localBinDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	localBin := filepath.Join(localBinDir, "minitoo-transport")
+	if err := os.WriteFile(localBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+
+	t.Chdir(dir)
+	t.Setenv("PATH", "")
+
+	if got, err := ResolveBinary(""); err == nil {
+		t.Fatalf("expected ResolveBinary to ignore ./bin/minitoo-transport, got %q", got)
+	}
+
+	got, err := ResolveBinary(localBin)
+	if err != nil || got != localBin {
+		t.Fatalf("expected explicit configured path to succeed, got %q err=%v", got, err)
+	}
+}

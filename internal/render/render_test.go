@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ronan-s1/cursor-minitoo/internal/protocol"
@@ -15,6 +16,7 @@ func TestRenderAllModesAndPacketValidation(t *testing.T) {
 		{Mode: protocol.ModeIdle},
 		{Mode: protocol.ModeWorking, ActiveAgents: 2, Workspace: "cursor-minitoo", Detail: "Shell"},
 		{Mode: protocol.ModeApprove, ActiveAgents: 1, Workspace: "cursor-minitoo", Detail: "CMD ECHO HI"},
+		{Mode: protocol.ModeMeeting, Workspace: "Work", Detail: "DAILY STANDUP", MeetingStart: time.Date(2026, 12, 3, 15, 0, 0, 0, time.Local)},
 		{Mode: protocol.ModeDone, Workspace: "cursor-minitoo"},
 		{Mode: protocol.ModeError, Workspace: "cursor-minitoo", Detail: "Shell"},
 	}
@@ -134,5 +136,18 @@ func verifyPacketFile(t *testing.T, data []byte) {
 	}
 	if offset != len(data) || count == 0 {
 		t.Fatalf("trailing bytes or empty packet file: offset=%d len=%d count=%d", offset, len(data), count)
+	}
+}
+
+func TestMeetingBadgeShowsStartTimeOrNeutralFallback(t *testing.T) {
+	start := time.Date(2026, 12, 3, 15, 5, 0, 0, time.Local)
+	got := badgeFor(protocol.DisplaySnapshot{Mode: protocol.ModeMeeting, MeetingStart: start})
+	if got != "3:05PM" {
+		t.Fatalf("expected 3:05PM badge for meeting start, got %q", got)
+	}
+
+	gotFallback := badgeFor(protocol.DisplaySnapshot{Mode: protocol.ModeMeeting})
+	if gotFallback != "SOON" {
+		t.Fatalf("expected timing-neutral SOON fallback without start time, got %q", gotFallback)
 	}
 }

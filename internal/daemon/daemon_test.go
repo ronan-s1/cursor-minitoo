@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ronan-s1/cursor-minitoo/internal/calendar"
 	"github.com/ronan-s1/cursor-minitoo/internal/config"
 	"github.com/ronan-s1/cursor-minitoo/internal/protocol"
 	"github.com/ronan-s1/cursor-minitoo/internal/transport"
@@ -505,5 +506,220 @@ func TestDaemonOverlappingCardsClearIndividually(t *testing.T) {
 	send(protocol.RequestHook, protocol.HookEvent{ConversationID: "conv-overlap", HookEventName: "afterMCPExecution", ToolName: "github_create_pr"})
 	if snap := getSnap(); snap.Mode != protocol.ModeWorking {
 		t.Fatalf("expected WORKING after both tools completed, got %+v", snap)
+	}
+}
+
+type stubCalendarFetcher struct {
+	events []calendar.Event
+}
+
+func (s *stubCalendarFetcher) FetchUpcoming(_ context.Context, _ time.Duration) ([]calendar.Event, error) {
+	return s.events, nil
+}
+
+func TestDaemonCalendarMeetingAlertAndAck(t *testing.T) {
+	dir := shortTempDir(t)
+	cfg := config.Default()
+	cfg.SocketPath = filepath.Join(dir, "s.sock")
+	cfg.Debounce = config.Duration{Duration: 10 * time.Millisecond}
+	cfg.CalendarEnabled = true
+	cfg.CalendarLead = config.Duration{Duration: 1 * time.Minute}
+	cfg.CalendarPoll = config.Duration{Duration: 25 * time.Millisecond}
+	cfg.DryRun = true
+
+	tr := transport.NewDryRunTransport(nil)
+	d := New(cfg, tr, log.New(io.Discard, "", 0))
+	d.calFetcher = &stubCalendarFetcher{
+		events: []calendar.Event{
+			{
+				ID:       "standup@1",
+				Title:    "Team Standup",
+				Calendar: "Work",
+				Start:    time.Now().Add(45 * time.Second),
+				End:      time.Now().Add(15 * time.Minute),
+			},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	select {
+	case <-d.Ready():
+	case err := <-errCh:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("daemon did not become ready")
+	}
+
+	// Wait for MEETING to be flushed to the transport.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sent, snap, _ := tr.Stats()
+		if sent > 0 && snap.Mode == protocol.ModeMeeting && snap.Detail == "Team Standup" {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, snap, _ := tr.Stats(); snap.Mode != protocol.ModeMeeting {
+		t.Fatalf("expected MEETING alert flushed, got %+v", snap)
+	}
+
+	// Ack clears MEETING back to IDLE and does not re-trigger for the same event.
+	resp, err := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck}, 500*time.Millisecond)
+	if err != nil || !resp.OK || resp.Snapshot.Mode != protocol.ModeIdle {
+		t.Fatalf("expected IDLE after ack, got err=%v resp=%+v", err, resp)
+	}
+	time.Sleep(80 * time.Millisecond)
+	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestStatus}, 500*time.Millisecond)
+	if err != nil || !resp.OK || resp.Snapshot.Mode != protocol.ModeIdle {
+		t.Fatalf("expected meeting not to re-trigger after ack, got err=%v resp=%+v", err, resp)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("daemon Run returned error: %v", err)
+	}
+}
+
+func TestDaemonMeetingAckPreservesPendingApproval(t *testing.T) {
+	dir := shortTempDir(t)
+	cfg := config.Default()
+	cfg.SocketPath = filepath.Join(dir, "s.sock")
+	cfg.Debounce = config.Duration{Duration: 10 * time.Millisecond}
+	cfg.CalendarEnabled = false
+	cfg.DryRun = true
+
+	tr := transport.NewDryRunTransport(nil)
+	d := New(cfg, tr, log.New(io.Discard, "", 0))
+	d.cardDelay = 20 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	select {
+	case <-d.Ready():
+	case err := <-errCh:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("daemon did not become ready")
+	}
+
+	// Start working and trigger a pending approval card.
+	if _, err := SendRequest(cfg.SocketPath, protocol.Request{
+		Type: protocol.RequestHook,
+		Hook: &protocol.HookEvent{ConversationID: "c1", HookEventName: "beforeSubmitPrompt", WorkspaceRoots: []string{"/code/app"}},
+	}, 500*time.Millisecond); err != nil {
+		t.Fatalf("beforeSubmitPrompt: %v", err)
+	}
+	if _, err := SendRequest(cfg.SocketPath, protocol.Request{
+		Type: protocol.RequestCardPending,
+		Hook: &protocol.HookEvent{ConversationID: "c1", HookEventName: "beforeShellExecution", Command: "deploy.sh", WorkspaceRoots: []string{"/code/app"}},
+	}, 500*time.Millisecond); err != nil {
+		t.Fatalf("card_pending: %v", err)
+	}
+
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestStatus}, 500*time.Millisecond)
+		if err == nil && resp.Snapshot != nil && resp.Snapshot.Mode == protocol.ModeApprove {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if resp, err := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestStatus}, 500*time.Millisecond); err != nil || resp.Snapshot.Mode != protocol.ModeApprove {
+		t.Fatalf("expected APPROVE before meeting, got err=%v resp=%+v", err, resp)
+	}
+
+	// Meeting alert preempts APPROVE.
+	d.tracker.SetMeeting("mtg-1@1", "Design Review", "Work", time.Now().Add(1*time.Minute))
+	resp, err := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestStatus}, 500*time.Millisecond)
+	if err != nil || resp.Snapshot.Mode != protocol.ModeMeeting {
+		t.Fatalf("expected MEETING preempting APPROVE, got err=%v resp=%+v", err, resp)
+	}
+
+	// Ack over the socket clears ONLY the meeting and reveals the still-pending APPROVE card.
+	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck}, 500*time.Millisecond)
+	if err != nil || !resp.OK || resp.Snapshot == nil || resp.Snapshot.Mode != protocol.ModeApprove || resp.Snapshot.Detail != "CMD deploy.sh" {
+		t.Fatalf("expected APPROVE preserved after meeting ack, got err=%v resp=%+v", err, resp)
+	}
+
+	// A subsequent Ack (now that no meeting is active) clears the approval card back to WORKING.
+	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck}, 500*time.Millisecond)
+	if err != nil || !resp.OK || resp.Snapshot == nil || resp.Snapshot.Mode != protocol.ModeWorking {
+		t.Fatalf("expected WORKING after acking approval, got err=%v resp=%+v", err, resp)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("daemon Run returned error: %v", err)
+	}
+}
+
+func TestDaemonQueuedMeetingsAdvanceOnAck(t *testing.T) {
+	dir := shortTempDir(t)
+	cfg := config.Default()
+	cfg.SocketPath = filepath.Join(dir, "s.sock")
+	cfg.Debounce = config.Duration{Duration: 10 * time.Millisecond}
+	cfg.CalendarEnabled = true
+	cfg.CalendarLead = config.Duration{Duration: 5 * time.Minute}
+	cfg.CalendarPoll = config.Duration{Duration: 25 * time.Millisecond}
+	cfg.DryRun = true
+
+	start1 := time.Now().Add(1 * time.Minute)
+	start2 := time.Now().Add(2 * time.Minute)
+
+	tr := transport.NewDryRunTransport(nil)
+	d := New(cfg, tr, log.New(io.Discard, "", 0))
+	d.calFetcher = &stubCalendarFetcher{
+		events: []calendar.Event{
+			{ID: "m1@1", Title: "First Call", Calendar: "Work", Start: start1, End: start1.Add(15 * time.Minute)},
+			{ID: "m2@2", Title: "Second Call", Calendar: "Work", Start: start2, End: start2.Add(15 * time.Minute)},
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- d.Run(ctx) }()
+	select {
+	case <-d.Ready():
+	case err := <-errCh:
+		t.Fatalf("daemon exited early: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("daemon did not become ready")
+	}
+
+	// Wait for both meetings to be polled and queued, with First Call visible.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestStatus}, 500*time.Millisecond)
+		if err == nil && resp.Snapshot != nil && resp.Snapshot.Mode == protocol.ModeMeeting && resp.Snapshot.ActiveAgents == 2 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	resp, err := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestStatus}, 500*time.Millisecond)
+	if err != nil || resp.Snapshot.Mode != protocol.ModeMeeting || resp.Snapshot.Detail != "First Call" || resp.Snapshot.ActiveAgents != 2 {
+		t.Fatalf("expected First Call queued ahead of Second Call, got err=%v resp=%+v", err, resp)
+	}
+
+	// First Ack advances to Second Call.
+	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck}, 500*time.Millisecond)
+	if err != nil || !resp.OK || resp.Snapshot.Mode != protocol.ModeMeeting || resp.Snapshot.Detail != "Second Call" || resp.Snapshot.ActiveAgents != 1 {
+		t.Fatalf("expected Second Call after first ack, got err=%v resp=%+v", err, resp)
+	}
+
+	// Second Ack clears to IDLE.
+	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck}, 500*time.Millisecond)
+	if err != nil || !resp.OK || resp.Snapshot.Mode != protocol.ModeIdle {
+		t.Fatalf("expected IDLE after second ack, got err=%v resp=%+v", err, resp)
+	}
+
+	cancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("daemon Run returned error: %v", err)
 	}
 }

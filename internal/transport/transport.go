@@ -117,7 +117,7 @@ func NewRFCOMMTransport(opts RFCOMMOptions) *RFCOMMTransport {
 	}
 }
 
-// ResolveBinary finds the minitoo-transport binary beside the running executable, in ./bin, or on PATH.
+// ResolveBinary finds minitoo-transport from an explicit path, beside the running executable, or on PATH.
 func ResolveBinary(configured string) (string, error) {
 	if configured != "" {
 		if _, err := os.Stat(configured); err == nil {
@@ -131,17 +131,10 @@ func ResolveBinary(configured string) (string, error) {
 			return sibling, nil
 		}
 	}
-	local := filepath.Join("bin", "minitoo-transport")
-	if _, err := os.Stat(local); err == nil {
-		if abs, err := filepath.Abs(local); err == nil {
-			return abs, nil
-		}
-		return local, nil
-	}
 	if p, err := exec.LookPath("minitoo-transport"); err == nil {
 		return p, nil
 	}
-	return "", errors.New("minitoo-transport binary not found (run `make build` or set transport_path)")
+	return "", errors.New("minitoo-transport binary not found (run `make install` or set transport_path)")
 }
 
 func (r *RFCOMMTransport) Connected() bool {

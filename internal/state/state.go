@@ -44,6 +44,15 @@ type PendingApproval struct {
 	CreatedAt      time.Time
 }
 
+// MeetingAlert represents an upcoming calendar meeting alert held until acknowledged.
+type MeetingAlert struct {
+	ID          string
+	Title       string
+	Calendar    string
+	StartsAt    time.Time
+	TriggeredAt time.Time
+}
+
 // Tracker aggregates multiple Cursor agent sessions into a single DisplaySnapshot.
 type Tracker struct {
 	mu          sync.Mutex
@@ -52,6 +61,7 @@ type Tracker struct {
 	now         func() time.Time
 	sessions    map[string]*Session
 	approvals   []PendingApproval
+	meetings    []MeetingAlert
 	manual      *manualOverride
 }
 
@@ -230,13 +240,58 @@ func (t *Tracker) PopApproval(id string) protocol.DisplaySnapshot {
 	return t.snapshotLocked(now)
 }
 
-// Ack clears DONE and ERROR sessions and any manual override, preserving active WORKING sessions.
+// SetMeeting queues a meeting alert (highest priority, held in FIFO order until Ack).
+func (t *Tracker) SetMeeting(id, title, calendar string, startsAt time.Time) protocol.DisplaySnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := t.now()
+	t.manual = nil
+	cleanID := strings.TrimSpace(id)
+	if cleanID != "" {
+		for _, m := range t.meetings {
+			if m.ID == cleanID {
+				return t.snapshotLocked(now)
+			}
+		}
+	}
+	t.meetings = append(t.meetings, MeetingAlert{
+		ID:          cleanID,
+		Title:       strings.TrimSpace(title),
+		Calendar:    strings.TrimSpace(calendar),
+		StartsAt:    startsAt,
+		TriggeredAt: now,
+	})
+	return t.snapshotLocked(now)
+}
+
+// AckMeeting acknowledges only the active (front) meeting alert if one is queued.
+// It returns the updated snapshot and whether a meeting was cleared.
+func (t *Tracker) AckMeeting() (protocol.DisplaySnapshot, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	now := t.now()
+	t.pruneLocked(now)
+	if len(t.meetings) == 0 {
+		return t.snapshotLocked(now), false
+	}
+	t.meetings = t.meetings[1:]
+	return t.snapshotLocked(now), true
+}
+
+// Ack clears the active meeting alert if any; otherwise it clears DONE, ERROR, and any manual override,
+// preserving active WORKING sessions.
 func (t *Tracker) Ack() protocol.DisplaySnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	now := t.now()
 	t.pruneLocked(now)
+	if len(t.meetings) > 0 {
+		t.meetings = t.meetings[1:]
+		return t.snapshotLocked(now)
+	}
 	t.manual = nil
 
 	for id, s := range t.sessions {
@@ -254,6 +309,7 @@ func (t *Tracker) SetManual(mode protocol.Mode, workspace, detail string, active
 
 	now := t.now()
 	if mode == protocol.ModeIdle {
+		t.meetings = nil
 		t.manual = nil
 		t.sessions = make(map[string]*Session)
 		return t.snapshotLocked(now)
@@ -339,6 +395,19 @@ func modePriority(m protocol.Mode) int {
 }
 
 func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
+	if len(t.meetings) > 0 {
+		head := t.meetings[0]
+		return protocol.DisplaySnapshot{
+			Mode:         protocol.ModeMeeting,
+			ActiveAgents: len(t.meetings),
+			Sessions:     len(t.sessions),
+			Workspace:    head.Calendar,
+			Detail:       head.Title,
+			MeetingStart: head.StartsAt,
+			UpdatedAt:    head.TriggeredAt,
+		}
+	}
+
 	if len(t.approvals) > 0 {
 		head := t.approvals[0]
 		return protocol.DisplaySnapshot{

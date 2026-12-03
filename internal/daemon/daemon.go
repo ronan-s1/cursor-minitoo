@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ronan-s1/cursor-minitoo/internal/calendar"
 	"github.com/ronan-s1/cursor-minitoo/internal/config"
 	"github.com/ronan-s1/cursor-minitoo/internal/protocol"
 	"github.com/ronan-s1/cursor-minitoo/internal/render"
@@ -26,6 +27,7 @@ type Daemon struct {
 	cfg          config.Config
 	tracker      *state.Tracker
 	tr           transport.Transport
+	calFetcher   calendar.Fetcher
 	logger       *log.Logger
 	tickInterval time.Duration
 
@@ -46,6 +48,10 @@ func New(cfg config.Config, tr transport.Transport, logger *log.Logger) *Daemon 
 	if logger == nil {
 		logger = log.New(os.Stderr, "minitoo: ", log.LstdFlags)
 	}
+	var calFetcher calendar.Fetcher
+	if cfg.CalendarEnabled && !cfg.DryRun {
+		calFetcher = &calendar.HelperFetcher{BinaryPath: cfg.CalendarPath}
+	}
 	return &Daemon{
 		cfg: cfg,
 		tracker: state.NewTracker(state.Options{
@@ -53,6 +59,7 @@ func New(cfg config.Config, tr transport.Transport, logger *log.Logger) *Daemon 
 			StaleTTL:    cfg.StaleTTL.Duration,
 		}),
 		tr:           tr,
+		calFetcher:   calFetcher,
 		logger:       logger,
 		tickInterval: 1 * time.Second,
 		dirtyCh:      make(chan struct{}, 1),
@@ -125,6 +132,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.renderLoop(runCtx)
 	}()
 
+	if d.cfg.CalendarEnabled && d.calFetcher != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			d.calendarLoop(runCtx)
+		}()
+	}
+
 	go func() {
 		<-runCtx.Done()
 		_ = ln.Close()
@@ -189,6 +204,50 @@ func ensureSocketAvailable(socketPath string) error {
 		return fmt.Errorf("remove stale socket %s: %w", socketPath, err)
 	}
 	return nil
+}
+
+func (d *Daemon) calendarLoop(ctx context.Context) {
+	watcher := calendar.NewWatcher(d.cfg.CalendarLead.Duration, nil)
+	pollInterval := d.cfg.CalendarPoll.Duration
+	if pollInterval <= 0 {
+		pollInterval = 15 * time.Second
+	}
+	window := d.cfg.CalendarLead.Duration + 30*time.Second
+
+	var lastErr string
+	poll := func() {
+		events, err := d.calFetcher.FetchUpcoming(ctx, window)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			msg := err.Error()
+			if msg != lastErr {
+				d.logger.Printf("calendar poll error: %v", err)
+				lastErr = msg
+			}
+			return
+		}
+		lastErr = ""
+		for _, ev := range watcher.Check(events) {
+			d.logger.Printf("meeting alert")
+			d.tracker.SetMeeting(ev.ID, ev.Title, ev.Calendar, ev.Start)
+			d.notifyImmediate()
+		}
+	}
+
+	poll()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			poll()
+		}
+	}
 }
 
 func (d *Daemon) notifyDirty() {
@@ -360,8 +419,12 @@ func (d *Daemon) handleConn(conn net.Conn) {
 		snap = d.tracker.Snapshot()
 
 	case protocol.RequestAck:
-		d.removeCards(func(*pendingCard) bool { return true })
-		snap = d.tracker.Ack()
+		if s, clearedMeeting := d.tracker.AckMeeting(); clearedMeeting {
+			snap = s
+		} else {
+			d.removeCards(func(*pendingCard) bool { return true })
+			snap = d.tracker.Ack()
+		}
 		d.notifyDirty()
 
 	case protocol.RequestStatus:

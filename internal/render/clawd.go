@@ -114,6 +114,18 @@ func drawClawdScene(frame []byte, mode protocol.Mode, pal palette, frameIdx, fra
 		// Steady '!' beside Clawd (no flashing).
 		drawRect(frame, 107, 29, 4, 12, pal.accent)
 		drawRect(frame, 107, 45, 4, 4, pal.accent)
+
+	case protocol.ModeMeeting:
+		sprite := clawdBase
+		yOff := -absInt(bob) * 2
+		if frameIdx%2 == 1 {
+			sprite = clawdApproveRaised
+		}
+		drawClawdSprite(frame, baseX-4, baseY+yOff, scale, sprite, clawdBody)
+		// Compact clock icon beside Clawd.
+		drawRing(frame, 109, 39, 8, pal.accent, 2)
+		drawRect(frame, 108, 34, 2, 6, pal.bright)
+		drawRect(frame, 108, 38, 5, 2, pal.bright)
 	}
 }
 
