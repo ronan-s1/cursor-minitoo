@@ -1,0 +1,6 @@
+bin/
+/minitoo
+/minitoo-transport
+*.out
+*.test
+.DS_Store

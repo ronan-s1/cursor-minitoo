@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "minitoo hook --approve",
+        "timeout": 60
+      }
+    ],
+    "beforeMCPExecution": [
+      {
+        "command": "minitoo hook --approve",
+        "timeout": 60
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "subagentStart": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "subagentStop": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "stop": [
+      {
+        "command": "minitoo hook"
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "minitoo hook"
+      }
+    ]
+  }
+}
