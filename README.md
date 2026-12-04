@@ -2,10 +2,10 @@
 
 Display live Cursor Agent status, model-specific pixel-art mascots, and Google/Apple Calendar meeting alerts on a **Divoom MiniToo** over macOS Bluetooth Classic RFCOMM.
 
-- **Model-specific pixel-art mascots**: Distinct 128x128 RGB888 animations for the active Cursor model — **Claude** (Clawd), **Gemini**, **Grok**, **GPT**, **Muse**, **Kimi**, **GLM**, and **Cursor/Composer** — across `MEETING` (violet clock alert), `WORKING` (bouncing), `DONE` (happy hop), `ERROR` (shaking + `!`), and `IDLE` (the last model you used, shrunk and tucked into a little bed with floating `Z`s; Cursor cube if none yet).
+- **Model-specific pixel-art mascots**: Distinct 128x128 RGB888 animations for the active Cursor model — **Claude** (Clawd), **Gemini**, **Grok**, **GPT**, **Muse**, **Kimi**, **GLM**, and **Cursor/Composer** — across `MEETING` (violet clock alert), `APPROVE?` (amber `?` + `CHECK CURSOR`), `WORKING` (bouncing), `DONE` (happy hop), `ERROR` (shaking + `!`), and `IDLE` (the last model you used, shrunk and tucked into a little bed with floating `Z`s; Cursor cube if none yet).
 - **Google Calendar & Apple Calendar meeting alerts** (`minitoo-calendar` + `minitoo-menubar`): polls macOS EventKit (including synced Google Calendar accounts and subscribed `.ics` feeds) every 15s and triggers `MEETING` 1 minute before a call starts — lighting up both the MiniToo display and a floating macOS desktop HUD until acknowledged.
 - **Fail-open Cursor hooks** (`minitoo hook`): forwards hook events over a local Unix socket (`~/.minitoo/sock`) with a 50ms timeout and always exits `0`.
-- **Multi-agent aggregator daemon** (`minitoo daemon`): tracks concurrent `conversation_id` sessions with priority `MEETING > ERROR > WORKING > DONE > IDLE`, active subagent counts, a configurable `DONE` hold timer (default `60s`), and a 5-minute stale-session TTL.
+- **Multi-agent aggregator daemon** (`minitoo daemon`): tracks concurrent `conversation_id` sessions with priority `MEETING > APPROVE > ERROR > WORKING > DONE > IDLE`, active subagent counts, a configurable `APPROVE?` delay when `Shell`/MCP/`AskQuestion` tools stay pending (default `3s`, `approve_delay`), a configurable `DONE` hold timer (default `60s`), and a 5-minute stale-session TTL.
 - **macOS menu bar & floating Meeting HUD** (`minitoo-menubar`): auto-started alongside the daemon by `minitoo start` (single-instance locked; quitting from the menu bar leaves the daemon running). Left-click the menu bar icon to Ack active alerts, or right-click for status and actions.
 - **Silent when idle**: stays quiet over Bluetooth with zero reconnect traffic until Cursor sends a hook event (or `minitoo send`).
 - **Pure-Go zstd + native RFCOMM**: `klauspost/compress/zstd` (`1 << 17` window) with optional `--zstd-cli` fallback, framed in the Divoom `0x8b` protocol and sent via `minitoo-transport` (Swift `IOBluetooth`).
@@ -71,7 +71,7 @@ minitoo-calendar
 **What comes up when a meeting is about to start** (default 1 minute before start, configurable via `calendar_lead`):
 
 - **On the Divoom MiniToo**: A violet `MEETING` screen showing `CALENDAR` + the start time (e.g. `3:00PM`), animated Clawd with a clock alert, the meeting title, and the calendar name (or `JOIN CALL`).
-- **On macOS (Floating HUD)**: A compact, non-activating violet popup card (visible across all Spaces and fullscreen apps) styled like the MiniToo screen with animated Clawd, the start time, meeting title, calendar name, and a 1-click **ACK** button.
+- **On macOS (Floating HUD)**: A compact, non-activating violet popup card (visible across all Spaces and fullscreen apps) with the last-used model’s animated mascot (the Cursor cube if no model is known), the start time, meeting title, calendar name, and a 1-click **ACK** button.
 - **In the macOS Menu Bar**: The status item switches to a calendar alert badge (`Ack`); left-click to acknowledge or right-click for the menu.
 - **Queueing & Dismissal**: Alerts stay on screen until you click **ACK** (on the HUD or menu bar) or run `minitoo ack`. Overlapping or back-to-back meetings queue in order and advance on each Ack.
 
@@ -126,11 +126,12 @@ minitoo daemon --dry-run
 # Inspect current state
 minitoo status
 
-# Clear MEETING, DONE, or ERROR state early
+# Clear MEETING, APPROVE, DONE, or ERROR state early
 minitoo ack
 
 # Manually test a display mode (optionally with a model mascot: claude, gemini, grok, gpt, muse, kimi, glm, cursor)
 minitoo send --workspace Work --detail "DAILY STANDUP" MEETING
+minitoo send --model claude --workspace cursor-minitoo --detail Shell APPROVE
 minitoo send --model gemini --workspace cursor-minitoo --agents 2 WORKING
 minitoo send --model gpt --workspace cursor-minitoo --detail Shell ERROR
 minitoo send --model grok --workspace cursor-minitoo DONE

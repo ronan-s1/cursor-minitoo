@@ -14,6 +14,7 @@ const (
 	ModeWorking Mode = "WORKING"
 	ModeDone    Mode = "DONE"
 	ModeError   Mode = "ERROR"
+	ModeApprove Mode = "APPROVE"
 	ModeMeeting Mode = "MEETING"
 )
 
@@ -28,6 +29,8 @@ func ParseMode(s string) (Mode, bool) {
 		return ModeDone, true
 	case "ERROR":
 		return ModeError, true
+	case "APPROVE":
+		return ModeApprove, true
 	case "MEETING":
 		return ModeMeeting, true
 	default:
@@ -44,6 +47,7 @@ type HookEvent struct {
 	WorkspaceRoots []string `json:"workspace_roots,omitempty"`
 	Cwd            string   `json:"cwd,omitempty"`
 	ToolName       string   `json:"tool_name,omitempty"`
+	ToolUseID      string   `json:"tool_use_id,omitempty"`
 	Command        string   `json:"command,omitempty"`
 	Status         string   `json:"status,omitempty"`
 	SubagentID     string   `json:"subagent_id,omitempty"`
@@ -121,6 +125,7 @@ type Request struct {
 	Workspace   string      `json:"workspace,omitempty"`
 	ActiveCount int         `json:"active_count,omitempty"`
 	Detail      string      `json:"detail,omitempty"`
+	HUDMascot   bool        `json:"hud_mascot,omitempty"`
 }
 
 // DisplaySnapshot is the aggregate state rendered on the MiniToo.
@@ -135,11 +140,16 @@ type DisplaySnapshot struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 	Connected    bool      `json:"connected"`
 	DryRun       bool      `json:"dry_run"`
+	HUDMascotPNG []byte    `json:"hud_mascot_png,omitempty"`
 }
 
 // VisualKey returns a comparable key covering only fields that affect rendered pixels.
 func (s DisplaySnapshot) VisualKey() string {
-	key := string(s.Mode) + "|" + ModelFamily(s.Model) + "|" + strings.ToUpper(s.Workspace) + "|" + strings.ToUpper(s.Detail) + "|" + itoa(s.ActiveAgents)
+	family := ""
+	if s.Mode != ModeMeeting {
+		family = ModelFamily(s.Model)
+	}
+	key := string(s.Mode) + "|" + family + "|" + strings.ToUpper(s.Workspace) + "|" + strings.ToUpper(s.Detail) + "|" + itoa(s.ActiveAgents)
 	if !s.MeetingStart.IsZero() {
 		key += "|" + s.MeetingStart.UTC().Format(time.RFC3339)
 	}

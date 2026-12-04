@@ -353,3 +353,241 @@ func TestIdleRemembersResolvedSessionModelAfterInterleaving(t *testing.T) {
 		t.Fatalf("expected IDLE to remember gemini, got model=%q (family=%q)", snap.Model, got)
 	}
 }
+
+func TestPendingApprovalDelayAndClearing(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout:  60 * time.Second,
+		StaleTTL:     5 * time.Minute,
+		ApproveDelay: 3 * time.Second,
+		Now:          func() time.Time { return now },
+	})
+
+	// Non-approval tool (Read) never promotes to APPROVE.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Read",
+		Model:          "gemini-4-neon",
+	})
+	now = now.Add(5 * time.Second)
+	snap, changed := tracker.Tick()
+	if changed || snap.Mode != protocol.ModeWorking {
+		t.Fatalf("Read should stay WORKING, got changed=%v snap=%+v", changed, snap)
+	}
+
+	// Shell tool starts -> stays WORKING for < 3s.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Shell",
+		Model:          "gemini-4-neon",
+	})
+	now = now.Add(2 * time.Second)
+	snap, changed = tracker.Tick()
+	if changed || snap.Mode != protocol.ModeWorking {
+		t.Fatalf("expected WORKING before 3s delay, got changed=%v snap=%+v", changed, snap)
+	}
+
+	// After 3s -> promotes to APPROVE.
+	now = now.Add(1 * time.Second)
+	snap, changed = tracker.Tick()
+	if !changed || snap.Mode != protocol.ModeApprove || snap.Detail != "Shell" || snap.ActiveAgents != 1 {
+		t.Fatalf("expected APPROVE after 3s, got changed=%v snap=%+v", changed, snap)
+	}
+
+	// Ack dismisses APPROVE back to WORKING without dropping the session.
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeWorking || snap.Sessions != 1 {
+		t.Fatalf("expected WORKING after Ack, got %+v", snap)
+	}
+
+	// Another pending MCP tool promotes after 3s, then postToolUse clears it back to WORKING.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "MCP:conduit",
+	})
+	now = now.Add(3 * time.Second)
+	snap, _ = tracker.Tick()
+	if snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected APPROVE for MCP tool, got %+v", snap)
+	}
+	snap = tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "postToolUse",
+		ToolName:       "MCP:conduit",
+	})
+	if snap.Mode != protocol.ModeWorking {
+		t.Fatalf("expected WORKING after postToolUse, got %+v", snap)
+	}
+}
+
+func TestOverlappingToolCallsPreservePendingApproval(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout:  60 * time.Second,
+		StaleTTL:     5 * time.Minute,
+		ApproveDelay: 3 * time.Second,
+		Now:          func() time.Time { return now },
+	})
+
+	// Shell starts and waits for approval.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "call-shell",
+	})
+
+	// Parallel Read starts and finishes while Shell is still waiting.
+	now = now.Add(1 * time.Second)
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Read",
+		ToolUseID:      "call-read",
+	})
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "postToolUse",
+		ToolName:       "Read",
+		ToolUseID:      "call-read",
+	})
+
+	// At t+3s from Shell start, Shell still promotes to APPROVE.
+	now = now.Add(2 * time.Second)
+	snap, changed := tracker.Tick()
+	if !changed || snap.Mode != protocol.ModeApprove || snap.Detail != "Shell" {
+		t.Fatalf("expected APPROVE for Shell despite parallel Read, got changed=%v snap=%+v", changed, snap)
+	}
+
+	// Another Read finishing while APPROVE is active must not clear Shell's approval.
+	snap = tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "postToolUse",
+		ToolName:       "Read",
+		ToolUseID:      "call-read-2",
+	})
+	if snap.Mode != protocol.ModeApprove || snap.Detail != "Shell" {
+		t.Fatalf("expected APPROVE to stay active after unrelated postToolUse, got %+v", snap)
+	}
+
+	// Completing Shell clears it back to WORKING.
+	snap = tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "postToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "call-shell",
+	})
+	if snap.Mode != protocol.ModeWorking {
+		t.Fatalf("expected WORKING after Shell postToolUse, got %+v", snap)
+	}
+}
+
+func TestAckApprovalPreservesHiddenError(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout:  60 * time.Second,
+		StaleTTL:     5 * time.Minute,
+		ApproveDelay: 3 * time.Second,
+		Now:          func() time.Time { return now },
+	})
+
+	// Session A errors.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "err-conv",
+		HookEventName:  "stop",
+		Status:         "error",
+		WorkspaceRoots: []string{"/code/repo-err"},
+	})
+
+	// Session B enters APPROVE (higher priority than ERROR).
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "approve-conv",
+		HookEventName:  "preToolUse",
+		ToolName:       "Shell",
+		WorkspaceRoots: []string{"/code/repo-ok"},
+	})
+	now = now.Add(3 * time.Second)
+	snap, _ := tracker.Tick()
+	if snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected APPROVE to outrank ERROR, got %+v", snap)
+	}
+
+	// First Ack clears APPROVE and reveals the hidden ERROR.
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeError || snap.Workspace != "repo-err" {
+		t.Fatalf("expected hidden ERROR to be revealed after acking APPROVE, got %+v", snap)
+	}
+
+	// Second Ack clears ERROR and reveals the still-WORKING session.
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeWorking || snap.Workspace != "repo-ok" {
+		t.Fatalf("expected WORKING after second Ack, got %+v", snap)
+	}
+}
+
+func TestDuplicateCompletionAndAckPreserveOtherApprovalCalls(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout:  60 * time.Second,
+		StaleTTL:     5 * time.Minute,
+		ApproveDelay: 3 * time.Second,
+		Now:          func() time.Time { return now },
+	})
+
+	// Two Shell calls with distinct IDs start 2s apart.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "shell-1",
+	})
+	now = now.Add(2 * time.Second)
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "shell-2",
+	})
+
+	// shell-1 completes twice; the duplicate must NOT clear shell-2.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "postToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "shell-1",
+	})
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "postToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "shell-1",
+	})
+
+	// 3s after shell-2 started, shell-2 still promotes to APPROVE.
+	now = now.Add(3 * time.Second)
+	snap, _ := tracker.Tick()
+	if snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected shell-2 to promote to APPROVE after duplicate shell-1 completion, got %+v", snap)
+	}
+
+	// While shell-2 is overdue, shell-3 starts (due in 3s). Acking shell-2 must keep shell-3 pending.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "c1",
+		HookEventName:  "preToolUse",
+		ToolName:       "Shell",
+		ToolUseID:      "shell-3",
+	})
+	snap = tracker.Ack()
+	if snap.Mode != protocol.ModeWorking {
+		t.Fatalf("expected WORKING after acking overdue shell-2, got %+v", snap)
+	}
+
+	now = now.Add(3 * time.Second)
+	snap, changed := tracker.Tick()
+	if !changed || snap.Mode != protocol.ModeApprove {
+		t.Fatalf("expected future shell-3 to promote to APPROVE after 3s, got changed=%v snap=%+v", changed, snap)
+	}
+}

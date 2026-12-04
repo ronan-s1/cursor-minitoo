@@ -50,8 +50,9 @@ func New(cfg config.Config, tr transport.Transport, logger *log.Logger) *Daemon 
 	return &Daemon{
 		cfg: cfg,
 		tracker: state.NewTracker(state.Options{
-			DoneTimeout: cfg.DoneTimeout.Duration,
-			StaleTTL:    cfg.StaleTTL.Duration,
+			DoneTimeout:  cfg.DoneTimeout.Duration,
+			StaleTTL:     cfg.StaleTTL.Duration,
+			ApproveDelay: cfg.ApproveDelay.Duration,
 		}),
 		tr:           tr,
 		calFetcher:   calFetcher,
@@ -430,6 +431,9 @@ func (d *Daemon) handleConn(conn net.Conn) {
 
 	snap.Connected = d.tr.Connected()
 	snap.DryRun = d.cfg.DryRun
+	if req.HUDMascot && snap.Mode == protocol.ModeMeeting {
+		snap.HUDMascotPNG = render.HUDMascotPNG(snap.Model)
+	}
 	d.writeResponse(conn, protocol.Response{OK: true, Snapshot: &snap})
 }
 

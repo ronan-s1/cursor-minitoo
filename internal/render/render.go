@@ -45,6 +45,11 @@ var palettes = map[protocol.Mode]palette{
 		bright: rgb{255, 230, 225},
 		dim:    rgb{85, 20, 24},
 	},
+	protocol.ModeApprove: {
+		accent: rgb{255, 190, 40},
+		bright: rgb{255, 250, 220},
+		dim:    rgb{92, 62, 12},
+	},
 	protocol.ModeMeeting: {
 		accent: rgb{186, 118, 255},
 		bright: rgb{242, 232, 255},
@@ -89,9 +94,14 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 
 	frames := make([][]byte, 0, frameCount)
 	label := string(mode)
+	if mode == protocol.ModeApprove {
+		label = "APPROVE?"
+	}
 	subline := sublineFor(snap)
 	footer := truncate(sanitizeText(snap.Workspace), 18)
-	if mode == protocol.ModeMeeting {
+	if mode == protocol.ModeApprove {
+		footer = "CHECK CURSOR"
+	} else if mode == protocol.ModeMeeting {
 		if footer == "" {
 			footer = "JOIN CALL"
 		}
@@ -111,7 +121,7 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 
 		// Steady border (no flashing).
 		borderColor := pal.dim
-		if mode == protocol.ModeError || mode == protocol.ModeMeeting {
+		if mode == protocol.ModeError || mode == protocol.ModeApprove || mode == protocol.ModeMeeting {
 			borderColor = pal.accent
 		}
 		drawBorder(frame, borderColor)
@@ -145,7 +155,7 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 		switch mode {
 		case protocol.ModeWorking:
 			barW = 24 + int(math.Round(pulse*76))
-		case protocol.ModeDone, protocol.ModeError, protocol.ModeMeeting:
+		case protocol.ModeDone, protocol.ModeError, protocol.ModeApprove, protocol.ModeMeeting:
 			barW = 100
 		case protocol.ModeIdle:
 			barW = 12
@@ -184,6 +194,11 @@ func badgeFor(snap protocol.DisplaySnapshot) string {
 			return strings.ToUpper(snap.MeetingStart.Local().Format(time.Kitchen))
 		}
 		return "SOON"
+	case protocol.ModeApprove:
+		if snap.ActiveAgents > 1 {
+			return fmt.Sprintf("%d WAIT", snap.ActiveAgents)
+		}
+		return "WAIT"
 	case protocol.ModeWorking:
 		n := snap.ActiveAgents
 		if n < 1 {
@@ -206,6 +221,11 @@ func sublineFor(snap protocol.DisplaySnapshot) string {
 			return truncate(sanitizeText(snap.Detail), 18)
 		}
 		return "STARTING SOON"
+	case protocol.ModeApprove:
+		if snap.Detail != "" {
+			return truncate(sanitizeText(snap.Detail), 18)
+		}
+		return "ACTION NEEDED"
 	case protocol.ModeWorking:
 		n := snap.ActiveAgents
 		if n <= 1 {

@@ -41,15 +41,16 @@ var clawdIdleBase = [8]string{
 	"..O.O..O.O..",
 }
 
-var clawdWorkStep = [8]string{
+// clawdIdleBed is a narrower-arm variant for the small idle-in-bed render (scale 2).
+var clawdIdleBed = [8]string{
 	"..OOOOOOOO..",
-	"..OEOOOOEO..",
-	"OOOOOOOOOOOO",
-	"OOOOOOOOOOOO",
+	"..OOOOOOOO..",
+	".OOOOOOOOOO.",
+	".OOOOOOOOOO.",
 	"..OOOOOOOO..",
 	"..OOOOOOOO..",
 	"..O.O..O.O..",
-	"..O......O..",
+	"..O.O..O.O..",
 }
 
 var clawdArmsRaised = [8]string{
@@ -82,6 +83,17 @@ func drawClawdScene(frame []byte, mode protocol.Mode, pal palette, frameIdx, fra
 	case protocol.ModeWorking:
 		yOff := -absInt(bob) * 2
 		drawClawdSprite(frame, baseX, baseY+yOff, scale, clawdBase, clawdBody)
+
+	case protocol.ModeApprove:
+		sprite := clawdBase
+		yOff := 0
+		if frameIdx%2 == 1 {
+			sprite = clawdArmsRaised
+			yOff = -2
+		}
+		drawClawdSprite(frame, baseX-4, baseY+yOff, scale, sprite, clawdBody)
+		// Steady '?' beside Clawd (no flashing).
+		drawText(frame, 104, 28, "?", 2, pal.accent)
 
 	case protocol.ModeDone:
 		yOff := -absInt(bob) * 3

@@ -8,16 +8,23 @@ import (
 	"github.com/ronan-s1/cursor-minitoo/internal/protocol"
 )
 
+type pendingApproval struct {
+	ID       string
+	ToolName string
+	DueAt    time.Time
+}
+
 // Session tracks the live state of a single Cursor conversation_id.
 type Session struct {
-	ID        string
-	Mode      protocol.Mode
-	Model     string
-	Workspace string
-	LastTool  string
-	Subagents int
-	UpdatedAt time.Time
-	DoneUntil time.Time
+	ID               string
+	Mode             protocol.Mode
+	Model            string
+	Workspace        string
+	LastTool         string
+	Subagents        int
+	UpdatedAt        time.Time
+	DoneUntil        time.Time
+	PendingApprovals []pendingApproval
 }
 
 type manualOverride struct {
@@ -32,9 +39,10 @@ type manualOverride struct {
 
 // Options configures a Tracker.
 type Options struct {
-	DoneTimeout time.Duration
-	StaleTTL    time.Duration
-	Now         func() time.Time
+	DoneTimeout  time.Duration
+	StaleTTL     time.Duration
+	ApproveDelay time.Duration
+	Now          func() time.Time
 }
 
 // MeetingAlert represents an upcoming calendar meeting alert held until acknowledged.
@@ -48,14 +56,15 @@ type MeetingAlert struct {
 
 // Tracker aggregates multiple Cursor agent sessions into a single DisplaySnapshot.
 type Tracker struct {
-	mu          sync.Mutex
-	doneTimeout time.Duration
-	staleTTL    time.Duration
-	now         func() time.Time
-	sessions    map[string]*Session
-	meetings    []MeetingAlert
-	manual      *manualOverride
-	lastModel   string
+	mu           sync.Mutex
+	doneTimeout  time.Duration
+	staleTTL     time.Duration
+	approveDelay time.Duration
+	now          func() time.Time
+	sessions     map[string]*Session
+	meetings     []MeetingAlert
+	manual       *manualOverride
+	lastModel    string
 }
 
 // NewTracker creates a new session state tracker.
@@ -67,11 +76,91 @@ func NewTracker(opts Options) *Tracker {
 		opts.Now = time.Now
 	}
 	return &Tracker{
-		doneTimeout: opts.DoneTimeout,
-		staleTTL:    opts.StaleTTL,
-		now:         opts.Now,
-		sessions:    make(map[string]*Session),
+		doneTimeout:  opts.DoneTimeout,
+		staleTTL:     opts.StaleTTL,
+		approveDelay: opts.ApproveDelay,
+		now:          opts.Now,
+		sessions:     make(map[string]*Session),
 	}
+}
+
+func isApprovalTool(toolName string) bool {
+	t := strings.ToLower(strings.TrimSpace(toolName))
+	if t == "" {
+		return false
+	}
+	return t == "shell" ||
+		t == "askquestion" ||
+		t == "calldynamictool" ||
+		strings.HasPrefix(t, "mcp") ||
+		strings.Contains(t, "mcp:")
+}
+
+func addPendingApproval(s *Session, toolUseID, toolName string, dueAt time.Time) {
+	id := strings.TrimSpace(toolUseID)
+	name := strings.TrimSpace(toolName)
+	if id != "" {
+		for i := range s.PendingApprovals {
+			if s.PendingApprovals[i].ID == id {
+				s.PendingApprovals[i].ToolName = name
+				s.PendingApprovals[i].DueAt = dueAt
+				return
+			}
+		}
+	}
+	s.PendingApprovals = append(s.PendingApprovals, pendingApproval{
+		ID:       id,
+		ToolName: name,
+		DueAt:    dueAt,
+	})
+}
+
+func removePendingApproval(s *Session, toolUseID, toolName string) {
+	if len(s.PendingApprovals) == 0 {
+		return
+	}
+	id := strings.TrimSpace(toolUseID)
+	if id != "" {
+		for i, p := range s.PendingApprovals {
+			if p.ID == id {
+				s.PendingApprovals = append(s.PendingApprovals[:i], s.PendingApprovals[i+1:]...)
+				return
+			}
+		}
+	}
+	name := strings.TrimSpace(toolName)
+	if name == "" || !isApprovalTool(name) {
+		return
+	}
+	for i, p := range s.PendingApprovals {
+		if id != "" && p.ID != "" {
+			continue
+		}
+		if strings.EqualFold(p.ToolName, name) {
+			s.PendingApprovals = append(s.PendingApprovals[:i], s.PendingApprovals[i+1:]...)
+			return
+		}
+	}
+}
+
+func firstDueApproval(s *Session, now time.Time) (pendingApproval, bool) {
+	for _, p := range s.PendingApprovals {
+		if !now.Before(p.DueAt) {
+			return p, true
+		}
+	}
+	return pendingApproval{}, false
+}
+
+func syncApprovalMode(s *Session, now time.Time) {
+	if p, ok := firstDueApproval(s, now); ok {
+		s.Mode = protocol.ModeApprove
+		if p.ToolName != "" {
+			s.LastTool = p.ToolName
+		}
+		return
+	}
+	s.Mode = protocol.ModeWorking
 }
 
 // ApplyHook projects a Cursor hook event into the tracker and returns the new snapshot.
@@ -112,26 +201,31 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 		s.LastTool = ""
 		s.Subagents = 0
 		s.DoneUntil = time.Time{}
+		s.PendingApprovals = nil
 		s.UpdatedAt = now
 
 	case "preToolUse":
 		s := t.getOrCreateLocked(id, now)
 		applyMeta(s)
-		s.Mode = protocol.ModeWorking
 		if ev.ToolName != "" {
 			s.LastTool = ev.ToolName
 		}
 		s.DoneUntil = time.Time{}
+		if t.approveDelay > 0 && isApprovalTool(ev.ToolName) {
+			addPendingApproval(s, ev.ToolUseID, ev.ToolName, now.Add(t.approveDelay))
+		}
+		syncApprovalMode(s, now)
 		s.UpdatedAt = now
 
 	case "postToolUse":
 		s := t.getOrCreateLocked(id, now)
 		applyMeta(s)
-		s.Mode = protocol.ModeWorking
 		if ev.ToolName != "" {
 			s.LastTool = ev.ToolName
 		}
 		s.DoneUntil = time.Time{}
+		removePendingApproval(s, ev.ToolUseID, ev.ToolName)
+		syncApprovalMode(s, now)
 		s.UpdatedAt = now
 
 	case "postToolUseFailure":
@@ -142,6 +236,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 			s.LastTool = ev.ToolName
 		}
 		s.DoneUntil = time.Time{}
+		removePendingApproval(s, ev.ToolUseID, ev.ToolName)
 		s.UpdatedAt = now
 
 	case "subagentStart":
@@ -171,6 +266,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 			s.Mode = protocol.ModeError
 			s.Subagents = 0
 			s.DoneUntil = time.Time{}
+			s.PendingApprovals = nil
 			s.UpdatedAt = now
 		} else if t.doneTimeout > 0 {
 			s := t.getOrCreateLocked(id, now)
@@ -178,6 +274,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 			s.Mode = protocol.ModeDone
 			s.Subagents = 0
 			s.DoneUntil = now.Add(t.doneTimeout)
+			s.PendingApprovals = nil
 			s.UpdatedAt = now
 		} else {
 			delete(t.sessions, id)
@@ -249,6 +346,28 @@ func (t *Tracker) Ack() protocol.DisplaySnapshot {
 		return t.snapshotLocked(now)
 	}
 	t.manual = nil
+
+	ackedApproval := false
+	for _, s := range t.sessions {
+		if s.Mode == protocol.ModeApprove {
+			s.Mode = protocol.ModeWorking
+			remaining := s.PendingApprovals[:0]
+			for _, p := range s.PendingApprovals {
+				if now.Before(p.DueAt) {
+					remaining = append(remaining, p)
+				}
+			}
+			if len(remaining) == 0 {
+				s.PendingApprovals = nil
+			} else {
+				s.PendingApprovals = remaining
+			}
+			ackedApproval = true
+		}
+	}
+	if ackedApproval {
+		return t.snapshotLocked(now)
+	}
 
 	for id, s := range t.sessions {
 		if s.Mode == protocol.ModeDone || s.Mode == protocol.ModeError {
@@ -337,12 +456,23 @@ func (t *Tracker) pruneLocked(now time.Time) {
 		}
 		if t.staleTTL > 0 && now.Sub(s.UpdatedAt) >= t.staleTTL {
 			delete(t.sessions, id)
+			continue
+		}
+		if s.Mode == protocol.ModeWorking {
+			if p, ok := firstDueApproval(s, now); ok {
+				s.Mode = protocol.ModeApprove
+				if p.ToolName != "" {
+					s.LastTool = p.ToolName
+				}
+			}
 		}
 	}
 }
 
 func modePriority(m protocol.Mode) int {
 	switch m {
+	case protocol.ModeApprove:
+		return 4
 	case protocol.ModeError:
 		return 3
 	case protocol.ModeWorking:
@@ -354,11 +484,10 @@ func modePriority(m protocol.Mode) int {
 	}
 }
 
-// snapshotLocked builds the snapshot and, when idle, falls back to the last
-// model family seen so the idle screen shows the AI you were last using.
+// snapshotLocked supplies the last known model for idle and meeting mascots.
 func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
 	snap := t.buildSnapshotLocked(now)
-	if snap.Mode == protocol.ModeIdle && protocol.ModelFamily(snap.Model) == "" {
+	if (snap.Mode == protocol.ModeIdle || snap.Mode == protocol.ModeMeeting) && protocol.ModelFamily(snap.Model) == "" {
 		snap.Model = t.lastModel
 	}
 	return snap
@@ -400,6 +529,7 @@ func (t *Tracker) buildSnapshotLocked(now time.Time) protocol.DisplaySnapshot {
 	bestMode := protocol.ModeIdle
 	bestPrio := 0
 	activeAgents := 0
+	waitingAgents := 0
 	var latestWin *Session
 	var latestAny *Session
 
@@ -409,6 +539,8 @@ func (t *Tracker) buildSnapshotLocked(now time.Time) protocol.DisplaySnapshot {
 		}
 		if s.Mode == protocol.ModeWorking {
 			activeAgents += 1 + s.Subagents
+		} else if s.Mode == protocol.ModeApprove {
+			waitingAgents++
 		}
 		prio := modePriority(s.Mode)
 		if prio > bestPrio {
@@ -420,6 +552,10 @@ func (t *Tracker) buildSnapshotLocked(now time.Time) protocol.DisplaySnapshot {
 				latestWin = s
 			}
 		}
+	}
+
+	if bestMode == protocol.ModeApprove {
+		activeAgents = waitingAgents
 	}
 
 	workspace := ""

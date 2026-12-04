@@ -44,9 +44,10 @@ type Config struct {
 	Channel       int      `json:"channel"`
 	SocketPath    string   `json:"socket_path"`
 	TransportPath string   `json:"transport_path"`
-	DoneTimeout   Duration `json:"done_timeout"`
-	StaleTTL      Duration `json:"stale_ttl"`
-	Debounce      Duration `json:"debounce"`
+	DoneTimeout     Duration `json:"done_timeout"`
+	StaleTTL        Duration `json:"stale_ttl"`
+	ApproveDelay    Duration `json:"approve_delay"`
+	Debounce        Duration `json:"debounce"`
 	FrameCount    int      `json:"frame_count"`
 	SpeedMs       int      `json:"speed_ms"`
 	UseZstdCLI      bool     `json:"use_zstd_cli"`
@@ -81,9 +82,10 @@ func Default() Config {
 	return Config{
 		Channel:     1,
 		SocketPath:  DefaultSocketPath(),
-		DoneTimeout: Duration{Duration: 60 * time.Second},
-		StaleTTL:    Duration{Duration: 5 * time.Minute},
-		Debounce:    Duration{Duration: 250 * time.Millisecond},
+		DoneTimeout:     Duration{Duration: 60 * time.Second},
+		StaleTTL:        Duration{Duration: 5 * time.Minute},
+		ApproveDelay:    Duration{Duration: 3 * time.Second},
+		Debounce:        Duration{Duration: 250 * time.Millisecond},
 		FrameCount:  8,
 		SpeedMs:     125,
 		UseZstdCLI:      false,
@@ -175,6 +177,13 @@ func applyEnv(cfg *Config) error {
 			return fmt.Errorf("invalid MINITOO_STALE_TTL %q: %w", v, err)
 		}
 		cfg.StaleTTL = Duration{Duration: d}
+	}
+	if v := strings.TrimSpace(os.Getenv("MINITOO_APPROVE_DELAY")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid MINITOO_APPROVE_DELAY %q: %w", v, err)
+		}
+		cfg.ApproveDelay = Duration{Duration: d}
 	}
 	if v := strings.TrimSpace(os.Getenv("MINITOO_DEBOUNCE")); v != "" {
 		d, err := time.ParseDuration(v)

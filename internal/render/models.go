@@ -52,13 +52,21 @@ func mascotMotion(mode protocol.Mode, frameIdx, frameCount int) (dx, dy int) {
 			return 2, 0
 		}
 		return -2, 0
+	case protocol.ModeApprove:
+		if frameIdx%2 == 1 {
+			return -4, -2
+		}
+		return -4, 0
 	default:
 		return 0, 0
 	}
 }
 
 func drawModeAdornment(frame []byte, mode protocol.Mode, pal palette) {
-	if mode == protocol.ModeError {
+	switch mode {
+	case protocol.ModeApprove:
+		drawText(frame, 104, 28, "?", 2, pal.accent)
+	case protocol.ModeError:
 		drawRect(frame, 107, 29, 4, 12, pal.accent)
 		drawRect(frame, 107, 45, 4, 4, pal.accent)
 	}
@@ -496,27 +504,6 @@ func lerpRGB(a, b rgb, t float64) rgb {
 // drawSleepingMascot draws the last-used model's logo shrunk to half size, tucked
 // into a little bed with floating Zs. Falls back to the Cursor cube when no model is known.
 func drawSleepingMascot(frame []byte, snap protocol.DisplaySnapshot, pal palette, frameIdx, frameCount int) {
-	// Render the logo full size into a scratch frame, then downsample it onto the pillow.
-	scratch := make([]byte, len(frame))
-	switch protocol.ModelFamily(snap.Model) {
-	case "gemini":
-		drawGeminiLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	case "grok":
-		drawGrokLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	case "gpt":
-		drawGPTLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	case "muse":
-		drawMuseLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	case "kimi":
-		drawKimiLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	case "glm":
-		drawGLMLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	case "claude":
-		drawClawdScene(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	default:
-		drawCursorLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
-	}
-
 	wood := rgb{110, 78, 56}
 	sheet := rgb{204, 210, 228}
 	pillow := rgb{238, 240, 250}
@@ -533,76 +520,106 @@ func drawSleepingMascot(frame []byte, snap protocol.DisplaySnapshot, pal palette
 	drawRect(frame, 26, 53, 26, 6, pillow)
 
 	// Sleeper, breathing gently (1px bob on half the frames).
-	// Scale the full non-empty mascot bounding box uniformly into the pillow area
-	// so wide mascots (like Clawd's arms) are never cropped.
 	bob := 0
 	if frameIdx >= frameCount/2 {
 		bob = 1
 	}
-	minX, minY, maxX, maxY := Width, Height, -1, -1
-	for y := 0; y < Height; y++ {
-		for x := 0; x < Width; x++ {
-			off := (y*Width + x) * Channels
-			if scratch[off] != 0 || scratch[off+1] != 0 || scratch[off+2] != 0 {
-				if x < minX {
-					minX = x
-				}
-				if x > maxX {
-					maxX = x
-				}
-				if y < minY {
-					minY = y
-				}
-				if y > maxY {
-					maxY = y
+
+	fam := protocol.ModelFamily(snap.Model)
+	if fam == "claude" {
+		// Draw Clawd natively at scale 2 (24x16) so arms, eyes, and legs stay crisp
+		// and exact without resampling dilation.
+		const scale = 2
+		const baseX, baseY = 30, 37
+		drawClawdSprite(frame, baseX, baseY+bob, scale, clawdIdleBed, clawdBody)
+		eyeY := baseY + bob + 1*scale + 1
+		drawRect(frame, baseX+3*scale, eyeY, scale, 1, clawdEye)
+		drawRect(frame, baseX+8*scale, eyeY, scale, 1, clawdEye)
+	} else {
+		// Render the logo full size into a scratch frame, then scale its tight
+		// non-empty bounding box uniformly onto the pillow.
+		scratch := make([]byte, len(frame))
+		switch fam {
+		case "gemini":
+			drawGeminiLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		case "grok":
+			drawGrokLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		case "gpt":
+			drawGPTLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		case "muse":
+			drawMuseLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		case "kimi":
+			drawKimiLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		case "glm":
+			drawGLMLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		default:
+			drawCursorLogo(scratch, protocol.ModeIdle, pal, 0, frameCount)
+		}
+
+		minX, minY, maxX, maxY := Width, Height, -1, -1
+		for y := 0; y < Height; y++ {
+			for x := 0; x < Width; x++ {
+				off := (y*Width + x) * Channels
+				if scratch[off] != 0 || scratch[off+1] != 0 || scratch[off+2] != 0 {
+					if x < minX {
+						minX = x
+					}
+					if x > maxX {
+						maxX = x
+					}
+					if y < minY {
+						minY = y
+					}
+					if y > maxY {
+						maxY = y
+					}
 				}
 			}
 		}
-	}
-	if maxX >= minX && maxY >= minY {
-		srcW := maxX - minX + 1
-		srcH := maxY - minY + 1
-		const maxDstW, maxDstH = 28, 24
-		scale := math.Min(float64(maxDstW)/float64(srcW), float64(maxDstH)/float64(srcH))
-		dstW := int(math.Round(float64(srcW) * scale))
-		dstH := int(math.Round(float64(srcH) * scale))
-		if dstW < 1 {
-			dstW = 1
-		}
-		if dstH < 1 {
-			dstH = 1
-		}
-		const tx, ty = 42, 44
-		dstX0 := tx - dstW/2
-		dstY0 := ty - dstH/2
-		for dy := 0; dy < dstH; dy++ {
-			sy0 := minY + (dy*srcH)/dstH
-			sy1 := minY + ((dy+1)*srcH)/dstH
-			if sy1 <= sy0 {
-				sy1 = sy0 + 1
+		if maxX >= minX && maxY >= minY {
+			srcW := maxX - minX + 1
+			srcH := maxY - minY + 1
+			const maxDstW, maxDstH = 28, 24
+			scale := math.Min(float64(maxDstW)/float64(srcW), float64(maxDstH)/float64(srcH))
+			dstW := int(math.Round(float64(srcW) * scale))
+			dstH := int(math.Round(float64(srcH) * scale))
+			if dstW < 1 {
+				dstW = 1
 			}
-			for dx := 0; dx < dstW; dx++ {
-				sx0 := minX + (dx*srcW)/dstW
-				sx1 := minX + ((dx+1)*srcW)/dstW
-				if sx1 <= sx0 {
-					sx1 = sx0 + 1
+			if dstH < 1 {
+				dstH = 1
+			}
+			const tx, ty = 42, 44
+			dstX0 := tx - dstW/2
+			dstY0 := ty - dstH/2
+			for dy := 0; dy < dstH; dy++ {
+				sy0 := minY + (dy*srcH)/dstH
+				sy1 := minY + ((dy+1)*srcH)/dstH
+				if sy1 <= sy0 {
+					sy1 = sy0 + 1
 				}
-				// Prefer the cell center so internal details (e.g. sleepy eyes) stay crisp;
-				// fall back to any lit pixel in the cell so thin strokes aren't lost.
-				cx, cy := (sx0+sx1)/2, (sy0+sy1)/2
-				coff := (cy*Width + cx) * Channels
-				if scratch[coff] != 0 || scratch[coff+1] != 0 || scratch[coff+2] != 0 {
-					setPixel(frame, dstX0+dx, dstY0+dy+bob, rgb{scratch[coff], scratch[coff+1], scratch[coff+2]})
-					continue
-				}
-				found := false
-				for sy := sy0; sy < sy1 && !found; sy++ {
-					for sx := sx0; sx < sx1; sx++ {
-						off := (sy*Width + sx) * Channels
-						if scratch[off] != 0 || scratch[off+1] != 0 || scratch[off+2] != 0 {
-							setPixel(frame, dstX0+dx, dstY0+dy+bob, rgb{scratch[off], scratch[off+1], scratch[off+2]})
-							found = true
-							break
+				for dx := 0; dx < dstW; dx++ {
+					sx0 := minX + (dx*srcW)/dstW
+					sx1 := minX + ((dx+1)*srcW)/dstW
+					if sx1 <= sx0 {
+						sx1 = sx0 + 1
+					}
+					// Prefer the cell center; fall back to any lit pixel so thin strokes aren't lost.
+					cx, cy := (sx0+sx1)/2, (sy0+sy1)/2
+					coff := (cy*Width + cx) * Channels
+					if scratch[coff] != 0 || scratch[coff+1] != 0 || scratch[coff+2] != 0 {
+						setPixel(frame, dstX0+dx, dstY0+dy+bob, rgb{scratch[coff], scratch[coff+1], scratch[coff+2]})
+						continue
+					}
+					found := false
+					for sy := sy0; sy < sy1 && !found; sy++ {
+						for sx := sx0; sx < sx1; sx++ {
+							off := (sy*Width + sx) * Channels
+							if scratch[off] != 0 || scratch[off+1] != 0 || scratch[off+2] != 0 {
+								setPixel(frame, dstX0+dx, dstY0+dy+bob, rgb{scratch[off], scratch[off+1], scratch[off+2]})
+								found = true
+								break
+							}
 						}
 					}
 				}

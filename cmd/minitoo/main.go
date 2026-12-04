@@ -78,10 +78,10 @@ Commands:
   start            Start the macOS LaunchAgent background daemon
   stop             Stop the background daemon (LaunchAgent or foreground)
   hook             Read a Cursor hook event from stdin and forward to daemon (fail-open)
-  ack              Clear MEETING, DONE, or ERROR state on the display
+  ack              Clear MEETING, APPROVE, DONE, or ERROR state on the display
   menubar          Launch the macOS menu bar status & 1-click Ack button
   status           Show current daemon and display state
-  send <MODE>      Manually set display mode (MEETING, WORKING, ERROR, DONE, IDLE)
+  send <MODE>      Manually set display mode (MEETING, APPROVE, WORKING, ERROR, DONE, IDLE)
   install-hooks    Safely merge minitoo hooks into ~/.cursor/hooks.json
   uninstall-hooks  Remove minitoo hooks from ~/.cursor/hooks.json
 `)
@@ -328,11 +328,11 @@ func runSend(args []string) error {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: minitoo send [flags] <MEETING|WORKING|ERROR|DONE|IDLE>")
+		return fmt.Errorf("usage: minitoo send [flags] <MEETING|APPROVE|WORKING|ERROR|DONE|IDLE>")
 	}
 	mode, ok := protocol.ParseMode(fs.Arg(0))
 	if !ok {
-		return fmt.Errorf("invalid mode %q (expected MEETING, WORKING, ERROR, DONE, or IDLE)", fs.Arg(0))
+		return fmt.Errorf("invalid mode %q (expected MEETING, APPROVE, WORKING, ERROR, DONE, or IDLE)", fs.Arg(0))
 	}
 	sock, err := resolveSocket(*cfgPath, *socketPath)
 	if err != nil {

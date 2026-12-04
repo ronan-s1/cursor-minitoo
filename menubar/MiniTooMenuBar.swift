@@ -11,6 +11,7 @@ struct DisplaySnapshot: Decodable {
     let meeting_start: String?
     let connected: Bool?
     let dry_run: Bool?
+    let hud_mascot_png: Data?
 }
 
 struct DaemonResponse: Decodable {
@@ -84,35 +85,19 @@ func sendUnixRequest(socketPath: String, payload: String) -> DaemonResponse? {
     return try? JSONDecoder().decode(DaemonResponse.self, from: buffer)
 }
 
-// Animated 12x8 Clawd pixel-art mascot matching internal/render/clawd.go.
-final class ClawdMascotView: NSView {
-    private static let bodyColor = NSColor(calibratedRed: 218.0/255.0, green: 119.0/255.0, blue: 86.0/255.0, alpha: 1.0)
-    private static let eyeColor = NSColor(calibratedRed: 12.0/255.0, green: 12.0/255.0, blue: 14.0/255.0, alpha: 1.0)
-
-    private static let baseSprite: [String] = [
-        "..OOOOOOOO..",
-        "..OEOOOOEO..",
-        "OOOOOOOOOOOO",
-        "OOOOOOOOOOOO",
-        "..OOOOOOOO..",
-        "..OOOOOOOO..",
-        "..O.O..O.O..",
-        "..O.O..O.O..",
-    ]
-
-    private static let raisedSprite: [String] = [
-        "..OOOOOOOO..",
-        "OOOEOOOOEOOO",
-        "OOOOOOOOOOOO",
-        "..OOOOOOOO..",
-        "..OOOOOOOO..",
-        "..OOOOOOOO..",
-        "..O.O..O.O..",
-        "..O.O..O.O..",
-    ]
-
+final class MeetingMascotView: NSView {
+    private let fallback = NSImage(systemSymbolName: "cube", accessibilityDescription: "Cursor")
+    private var image: NSImage?
+    private var imageData: Data?
     private var frameIndex = 0
     private var animTimer: Timer?
+
+    func setMascot(_ data: Data?) {
+        guard imageData != data else { return }
+        imageData = data
+        image = data.flatMap { NSImage(data: $0) }
+        needsDisplay = true
+    }
 
     func startAnimating() {
         guard animTimer == nil else { return }
@@ -130,41 +115,23 @@ final class ClawdMascotView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let sprite = (frameIndex % 2 == 1) ? Self.raisedSprite : Self.baseSprite
-        let scale: CGFloat = 4.0 // 12*4 = 48w, 8*4 = 32h
-        let spriteW = 12 * scale
-        let spriteH = 8 * scale
-        let bobY: CGFloat = (frameIndex % 2 == 1) ? 3.0 : 0.0
-        let originX = floor((bounds.width - spriteW) / 2.0)
-        let originY = floor((bounds.height - spriteH) / 2.0) + bobY
-
-        for (rowIdx, row) in sprite.enumerated() {
-            let flippedRow = sprite.count - 1 - rowIdx
-            for (colIdx, ch) in row.enumerated() {
-                switch ch {
-                case "O":
-                    Self.bodyColor.setFill()
-                case "E":
-                    Self.eyeColor.setFill()
-                default:
-                    continue
-                }
-                let rect = NSRect(
-                    x: originX + CGFloat(colIdx) * scale,
-                    y: originY + CGFloat(flippedRow) * scale,
-                    width: scale,
-                    height: scale
-                )
-                rect.fill()
-            }
-        }
+        guard let mascot = image ?? fallback, mascot.size.width > 0, mascot.size.height > 0 else { return }
+        let scale = min(48 / mascot.size.width, 36 / mascot.size.height)
+        let width = floor(mascot.size.width * scale)
+        let height = floor(mascot.size.height * scale)
+        let bobY: CGFloat = frameIndex % 2 == 1 ? 3 : 0
+        let rect = NSRect(x: floor((bounds.width - width) / 2),
+                          y: floor((bounds.height - height) / 2) + bobY,
+                          width: width, height: height)
+        mascot.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1,
+                    respectFlipped: true, hints: [.interpolation: NSNumber(value: NSImageInterpolation.none.rawValue)])
     }
 }
 
-// Floating non-activating HUD card styled like the MiniToo MEETING screen with animated Clawd.
+// Floating non-activating meeting card with the last-used model mascot.
 final class MeetingPopupHUD {
     private let panel: NSPanel
-    private let clawdView: ClawdMascotView
+    private let mascotView: MeetingMascotView
     private let headerRightLabel: NSTextField
     private let titleLabel: NSTextField
     private let subtitleLabel: NSTextField
@@ -240,8 +207,8 @@ final class MeetingPopupHUD {
         headerRightLabel.textColor = accent
         container.addSubview(headerRightLabel)
 
-        clawdView = ClawdMascotView(frame: NSRect(x: 10, y: 12, width: 58, height: 48))
-        container.addSubview(clawdView)
+        mascotView = MeetingMascotView(frame: NSRect(x: 10, y: 12, width: 58, height: 48))
+        container.addSubview(mascotView)
 
         titleLabel = NSTextField(labelWithString: "MEETING")
         titleLabel.frame = NSRect(x: 72, y: 36, width: 184, height: 20)
@@ -291,11 +258,12 @@ final class MeetingPopupHUD {
         return "SOON"
     }
 
-    func show(title: String, calendar: String, meetingStart: String?) {
+    func show(title: String, calendar: String, meetingStart: String?, mascot: Data?) {
         let displayTitle = title.isEmpty ? "MEETING" : title.uppercased()
         headerRightLabel.stringValue = Self.badgeText(for: meetingStart)
         titleLabel.stringValue = displayTitle
         subtitleLabel.stringValue = calendar.isEmpty ? "JOIN CALL" : calendar.uppercased()
+        mascotView.setMascot(mascot)
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
@@ -306,11 +274,11 @@ final class MeetingPopupHUD {
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }
-        clawdView.startAnimating()
+        mascotView.startAnimating()
     }
 
     func hide() {
-        clawdView.stopAnimating()
+        mascotView.stopAnimating()
         if panel.isVisible {
             panel.orderOut(nil)
         }
@@ -368,7 +336,7 @@ final class MiniTooMenuBarController: NSObject {
 
     private func isAckable(_ mode: String) -> Bool {
         switch mode {
-        case "MEETING", "ERROR", "DONE":
+        case "MEETING", "APPROVE", "ERROR", "DONE":
             return true
         default:
             return false
@@ -378,7 +346,7 @@ final class MiniTooMenuBarController: NSObject {
     private func poll() {
         ioQueue.async { [weak self] in
             guard let self else { return }
-            let resp = sendUnixRequest(socketPath: self.socketPath, payload: #"{"type":"status"}"#)
+            let resp = sendUnixRequest(socketPath: self.socketPath, payload: #"{"type":"status","hud_mascot":true}"#)
             DispatchQueue.main.async {
                 self.currentSnap = resp?.ok == true ? resp?.snapshot : nil
                 self.renderUI(snapshot: self.currentSnap)
@@ -409,7 +377,7 @@ final class MiniTooMenuBarController: NSObject {
 
         let deviceActive = (snap.connected == true) || (snap.dry_run == true)
         if mode == "MEETING" && deviceActive {
-            hud.show(title: detail, calendar: workspace, meetingStart: snap.meeting_start)
+            hud.show(title: detail, calendar: workspace, meetingStart: snap.meeting_start, mascot: snap.hud_mascot_png)
         } else {
             hud.hide()
         }
@@ -421,6 +389,13 @@ final class MiniTooMenuBarController: NSObject {
             button.toolTip = "Click to Ack meeting alert: \(short) (Right-click for menu)"
             ackItem.title = "✓ Ack Meeting: \(short)"
             statusLineItem.title = workspace.isEmpty ? "MEETING — \(short)" : "MEETING (\(workspace)) — \(short)"
+
+        case "APPROVE":
+            let short = detail.isEmpty ? "Action" : String(detail.prefix(18))
+            setButton(button, symbol: "hand.raised.fill", title: " Approve?")
+            button.toolTip = "Cursor waiting for approval: \(short) (Click to Ack, Right-click for menu)"
+            ackItem.title = "✓ Ack Approval: \(short)"
+            statusLineItem.title = workspace.isEmpty ? "APPROVE? — \(short)" : "APPROVE? (\(workspace)) — \(short)"
 
         case "ERROR":
             let short = detail.isEmpty ? "Error" : String(detail.prefix(18))
@@ -475,7 +450,7 @@ final class MiniTooMenuBarController: NSObject {
         hud.hide()
         ioQueue.async { [weak self] in
             guard let self else { return }
-            let resp = sendUnixRequest(socketPath: self.socketPath, payload: #"{"type":"ack"}"#)
+            let resp = sendUnixRequest(socketPath: self.socketPath, payload: #"{"type":"ack","hud_mascot":true}"#)
             DispatchQueue.main.async {
                 if resp?.ok == true {
                     self.currentSnap = resp?.snapshot

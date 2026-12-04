@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"image/png"
 	"io"
 	"log"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"github.com/ronan-s1/cursor-minitoo/internal/calendar"
 	"github.com/ronan-s1/cursor-minitoo/internal/config"
 	"github.com/ronan-s1/cursor-minitoo/internal/protocol"
+	"github.com/ronan-s1/cursor-minitoo/internal/render"
 	"github.com/ronan-s1/cursor-minitoo/internal/transport"
 )
 
@@ -476,11 +479,39 @@ func TestDaemonQueuedMeetingsAdvanceOnAck(t *testing.T) {
 	if err != nil || resp.Snapshot.Mode != protocol.ModeMeeting || resp.Snapshot.Detail != "First Call" || resp.Snapshot.ActiveAgents != 2 {
 		t.Fatalf("expected First Call queued ahead of Second Call, got err=%v resp=%+v", err, resp)
 	}
+	if len(resp.Snapshot.HUDMascotPNG) != 0 {
+		t.Fatal("ordinary status requests should not carry a mascot image")
+	}
+	hudStatus := protocol.Request{Type: protocol.RequestStatus, HUDMascot: true}
+	resp, err = SendRequest(cfg.SocketPath, hudStatus, 500*time.Millisecond)
+	if err != nil || resp.Snapshot == nil || !bytes.Equal(resp.Snapshot.HUDMascotPNG, render.HUDMascotPNG("cursor")) {
+		t.Fatalf("expected Cursor fallback before any model was reported, got err=%v", err)
+	}
+	for _, ev := range []protocol.HookEvent{
+		{ConversationID: "gemini", HookEventName: "beforeSubmitPrompt", Model: "gemini-4-neon"},
+		{ConversationID: "gemini", HookEventName: "sessionEnd"},
+	} {
+		hookResp, hookErr := SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestHook, Hook: &ev}, 500*time.Millisecond)
+		if hookErr != nil || !hookResp.OK {
+			t.Fatalf("hook failed: err=%v resp=%+v", hookErr, hookResp)
+		}
+	}
+	resp, err = SendRequest(cfg.SocketPath, hudStatus, 500*time.Millisecond)
+	if err != nil || resp.Snapshot == nil || !bytes.Equal(resp.Snapshot.HUDMascotPNG, render.HUDMascotPNG("gemini")) ||
+		bytes.Equal(resp.Snapshot.HUDMascotPNG, render.HUDMascotPNG("cursor")) {
+		t.Fatalf("expected the visible meeting to switch to Gemini, got err=%v", err)
+	}
+	if _, err := png.Decode(bytes.NewReader(resp.Snapshot.HUDMascotPNG)); err != nil {
+		t.Fatalf("invalid HUD mascot PNG: %v", err)
+	}
 
 	// First Ack advances to Second Call.
-	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck}, 500*time.Millisecond)
+	resp, err = SendRequest(cfg.SocketPath, protocol.Request{Type: protocol.RequestAck, HUDMascot: true}, 500*time.Millisecond)
 	if err != nil || !resp.OK || resp.Snapshot.Mode != protocol.ModeMeeting || resp.Snapshot.Detail != "Second Call" || resp.Snapshot.ActiveAgents != 1 {
 		t.Fatalf("expected Second Call after first ack, got err=%v resp=%+v", err, resp)
+	}
+	if !bytes.Equal(resp.Snapshot.HUDMascotPNG, render.HUDMascotPNG("gemini")) {
+		t.Fatal("expected queued meeting to retain the last model mascot")
 	}
 
 	// Second Ack clears to IDLE.

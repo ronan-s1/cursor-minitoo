@@ -15,6 +15,7 @@ func TestRenderAllModesAndPacketValidation(t *testing.T) {
 	modes := []protocol.DisplaySnapshot{
 		{Mode: protocol.ModeIdle},
 		{Mode: protocol.ModeWorking, ActiveAgents: 2, Workspace: "cursor-minitoo", Detail: "Shell"},
+		{Mode: protocol.ModeApprove, ActiveAgents: 1, Workspace: "cursor-minitoo", Detail: "Shell"},
 		{Mode: protocol.ModeMeeting, Workspace: "Work", Detail: "DAILY STANDUP", MeetingStart: time.Date(2026, 12, 3, 15, 0, 0, 0, time.Local)},
 		{Mode: protocol.ModeDone, Workspace: "cursor-minitoo"},
 		{Mode: protocol.ModeError, Workspace: "cursor-minitoo", Detail: "Shell"},
@@ -80,25 +81,27 @@ func TestRenderDistinctModelLogos(t *testing.T) {
 	}
 }
 
-func TestIdleClaudeMascotNotCropped(t *testing.T) {
-	frame := make([]byte, FrameSize)
-	pal := palettes[protocol.ModeIdle]
-	drawSleepingMascot(frame, protocol.DisplaySnapshot{Mode: protocol.ModeIdle, Model: "claude-4.5-sonnet"}, pal, 0, 8)
+func TestIdleClaudeArmsAreThinAndConnected(t *testing.T) {
+	const frameCount = 8
+	snap := protocol.DisplaySnapshot{Mode: protocol.ModeIdle, Model: "claude-4.5-sonnet"}
+	for i := 0; i < frameCount; i++ {
+		frame := make([]byte, FrameSize)
+		drawSleepingMascot(frame, snap, palettes[protocol.ModeIdle], i, frameCount)
 
-	// Clawd's arms extend to the full left edge of its downsampled 28x19 box (x=28..55, y=35..53),
-	// whereas the torso only starts 2/12 of the way in (~x=33). Verify body pixels exist at the
-	// left arm edge (x=28..31) so we know the arms aren't cropped.
-	armPixels := 0
-	for y := 35; y <= 53; y++ {
-		for x := 28; x <= 31; x++ {
-			off := (y*Width + x) * Channels
-			if frame[off] == clawdBody[0] && frame[off+1] == clawdBody[1] && frame[off+2] == clawdBody[2] {
-				armPixels++
+		armY := 41
+		if i >= frameCount/2 {
+			armY++
+		}
+		// Each arm adds two pixels to the torso (x=34..49) with no gaps.
+		for y := armY; y < armY+4; y++ {
+			for x := 30; x <= 53; x++ {
+				off := (y*Width + x) * Channels
+				isBody := rgb{frame[off], frame[off+1], frame[off+2]} == clawdBody
+				if want := x >= 32 && x <= 51; isBody != want {
+					t.Fatalf("frame %d pixel (%d,%d): Clawd body pixel = %t, want %t", i, x, y, isBody, want)
+				}
 			}
 		}
-	}
-	if armPixels == 0 {
-		t.Fatalf("expected Clawd's left arm pixels in x=28..31, found none (sprite cropped)")
 	}
 }
 
