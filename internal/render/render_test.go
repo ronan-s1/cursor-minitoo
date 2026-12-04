@@ -43,6 +43,44 @@ func TestRenderAllModesAndPacketValidation(t *testing.T) {
 	}
 }
 
+func TestRenderDistinctModelLogos(t *testing.T) {
+	models := []string{"claude-4.5-sonnet", "gemini-4-neon", "grok-4.7", "gpt-5.6", "muse-wonder-1.0", "kimi-k3", "glm-4.5", "composer-2.5"}
+	mascots := make(map[string][]byte, len(models))
+	blank := make([]byte, FrameSize)
+	pal := palettes[protocol.ModeWorking]
+
+	for _, m := range models {
+		snap := protocol.DisplaySnapshot{
+			Mode:         protocol.ModeWorking,
+			Model:        m,
+			ActiveAgents: 1,
+			Workspace:    "cursor-minitoo",
+		}
+		buf := make([]byte, FrameSize)
+		drawModelMascot(buf, snap, protocol.ModeWorking, pal, 0, 4)
+		if bytes.Equal(buf, blank) {
+			t.Fatalf("expected non-empty mascot for %s", m)
+		}
+		mascots[m] = buf
+
+		pkt, err := RenderPacketFile(snap, Options{FrameCount: 4, SpeedMs: 125})
+		if err != nil {
+			t.Fatalf("RenderPacketFile(%s): %v", m, err)
+		}
+		verifyPacketFile(t, pkt)
+	}
+
+	// Verify every model renders a distinct mascot (independent of header text).
+	for i := 0; i < len(models); i++ {
+		for j := i + 1; j < len(models); j++ {
+			a, b := models[i], models[j]
+			if bytes.Equal(mascots[a], mascots[b]) {
+				t.Fatalf("expected distinct mascot pixels for %s and %s", a, b)
+			}
+		}
+	}
+}
+
 func TestZstdRoundTripPureGoAndCLI(t *testing.T) {
 	snap := protocol.DisplaySnapshot{
 		Mode:         protocol.ModeWorking,

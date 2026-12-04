@@ -57,7 +57,7 @@ func (d *Daemon) cardPending(ev protocol.HookEvent) {
 		toolName:  strings.TrimSpace(ev.ToolName),
 		createdAt: time.Now(),
 	}
-	workspace, label := ev.WorkspaceName(), ev.ApprovalLabel()
+	workspace, label, model := ev.WorkspaceName(), ev.ApprovalLabel(), strings.TrimSpace(ev.Model)
 	c.timer = time.AfterFunc(d.cardDelay, func() {
 		d.cardsMu.Lock()
 		live := false
@@ -69,7 +69,7 @@ func (d *Daemon) cardPending(ev protocol.HookEvent) {
 		}
 		if live {
 			c.shown = true
-			d.tracker.PushApproval(c.id, c.conv, workspace, label)
+			d.tracker.PushApproval(c.id, c.conv, model, workspace, label)
 		}
 		d.cardsMu.Unlock()
 		if live {

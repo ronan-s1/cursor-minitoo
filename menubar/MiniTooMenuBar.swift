@@ -407,7 +407,8 @@ final class MiniTooMenuBarController: NSObject {
         let ackable = isAckable(mode)
         ackItem.isEnabled = ackable
 
-        if mode == "MEETING" {
+        let deviceActive = (snap.connected == true) || (snap.dry_run == true)
+        if mode == "MEETING" && deviceActive {
             hud.show(title: detail, calendar: workspace, meetingStart: snap.meeting_start)
         } else {
             hud.hide()
@@ -510,9 +511,34 @@ final class MiniTooMenuBarController: NSObject {
     }
 }
 
+func acquireSingleInstanceLock() -> Int32 {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    let dir = "\(home)/.minitoo"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let lockPath = "\(dir)/menubar.lock"
+    let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+    if fd < 0 { return -1 }
+    if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        let err = errno
+        close(fd)
+        if err == EWOULDBLOCK {
+            fputs("minitoo-menubar: another instance is already running\n", stderr)
+            exit(0)
+        }
+        return -1
+    }
+    _ = ftruncate(fd, 0)
+    let pidStr = "\(getpid())\n"
+    pidStr.withCString { cstr in
+        _ = write(fd, cstr, strlen(cstr))
+    }
+    return fd
+}
+
+let instanceLockFD = acquireSingleInstanceLock()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = MiniTooMenuBarController(socketPath: parseSocketPath())
-withExtendedLifetime(controller) {
+withExtendedLifetime((instanceLockFD, controller)) {
     app.run()
 }

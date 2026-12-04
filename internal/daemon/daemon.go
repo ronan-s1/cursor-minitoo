@@ -436,7 +436,7 @@ func (d *Daemon) handleConn(conn net.Conn) {
 			d.writeResponse(conn, protocol.Response{OK: false, Error: fmt.Sprintf("invalid mode %q", req.Mode)})
 			return
 		}
-		snap = d.tracker.SetManual(mode, req.Workspace, req.Detail, req.ActiveCount)
+		snap = d.tracker.SetManual(mode, req.Model, req.Workspace, req.Detail, req.ActiveCount)
 		d.notifyDirty()
 
 	case protocol.RequestApproveDecision:

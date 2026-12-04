@@ -130,14 +130,18 @@ func RenderFrames(snap protocol.DisplaySnapshot, frameCount int) ([][]byte, erro
 		headerTitle := "CURSOR"
 		if mode == protocol.ModeMeeting {
 			headerTitle = "CALENDAR"
+		} else if mode != protocol.ModeIdle {
+			if fam := protocol.ModelFamily(snap.Model); fam != "" {
+				headerTitle = strings.ToUpper(fam)
+			}
 		}
 		drawText(frame, 10, 9, headerTitle, 1, pal.bright)
 		badgeW := textWidth(badge, 1)
 		drawText(frame, Width-10-badgeW, 9, badge, 1, pal.accent)
 		drawRect(frame, 10, 19, 108, 1, pal.dim)
 
-		// Center Clawd pixel-art mascot animation.
-		drawClawdScene(frame, mode, pal, i, frameCount)
+		// Center model-specific pixel-art mascot / logo animation.
+		drawModelMascot(frame, snap, mode, pal, i, frameCount)
 
 		// Primary state label (compact scale 1).
 		drawCenteredText(frame, 84, label, 1, pal.bright)

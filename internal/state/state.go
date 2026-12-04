@@ -12,6 +12,7 @@ import (
 type Session struct {
 	ID        string
 	Mode      protocol.Mode
+	Model     string
 	Workspace string
 	LastTool  string
 	Subagents int
@@ -21,6 +22,7 @@ type Session struct {
 
 type manualOverride struct {
 	Mode         protocol.Mode
+	Model        string
 	Workspace    string
 	Detail       string
 	ActiveAgents int
@@ -39,6 +41,7 @@ type Options struct {
 type PendingApproval struct {
 	ID             string
 	ConversationID string
+	Model          string
 	Workspace      string
 	Label          string
 	CreatedAt      time.Time
@@ -96,14 +99,22 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 	}
 
 	workspace := ev.WorkspaceName()
+	model := strings.TrimSpace(ev.Model)
 	eventName := strings.TrimSpace(ev.HookEventName)
+
+	applyMeta := func(s *Session) {
+		if workspace != "" {
+			s.Workspace = workspace
+		}
+		if model != "" && (protocol.ModelFamily(model) != "" || s.Model == "") {
+			s.Model = model
+		}
+	}
 
 	switch eventName {
 	case "beforeSubmitPrompt":
 		s := t.getOrCreateLocked(id, now)
-		if workspace != "" {
-			s.Workspace = workspace
-		}
+		applyMeta(s)
 		s.Mode = protocol.ModeWorking
 		s.LastTool = ""
 		s.Subagents = 0
@@ -112,9 +123,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 
 	case "preToolUse":
 		s := t.getOrCreateLocked(id, now)
-		if workspace != "" {
-			s.Workspace = workspace
-		}
+		applyMeta(s)
 		s.Mode = protocol.ModeWorking
 		if ev.ToolName != "" {
 			s.LastTool = ev.ToolName
@@ -124,9 +133,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 
 	case "postToolUse":
 		s := t.getOrCreateLocked(id, now)
-		if workspace != "" {
-			s.Workspace = workspace
-		}
+		applyMeta(s)
 		s.Mode = protocol.ModeWorking
 		if ev.ToolName != "" {
 			s.LastTool = ev.ToolName
@@ -136,9 +143,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 
 	case "postToolUseFailure":
 		s := t.getOrCreateLocked(id, now)
-		if workspace != "" {
-			s.Workspace = workspace
-		}
+		applyMeta(s)
 		s.Mode = protocol.ModeError
 		if ev.ToolName != "" {
 			s.LastTool = ev.ToolName
@@ -148,9 +153,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 
 	case "subagentStart":
 		s := t.getOrCreateLocked(id, now)
-		if workspace != "" {
-			s.Workspace = workspace
-		}
+		applyMeta(s)
 		s.Mode = protocol.ModeWorking
 		s.Subagents++
 		s.DoneUntil = time.Time{}
@@ -158,9 +161,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 
 	case "subagentStop":
 		s := t.getOrCreateLocked(id, now)
-		if workspace != "" {
-			s.Workspace = workspace
-		}
+		applyMeta(s)
 		if s.Subagents > 0 {
 			s.Subagents--
 		}
@@ -173,18 +174,14 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 		status := strings.ToLower(strings.TrimSpace(ev.Status))
 		if status == "error" || status == "aborted" || status == "failed" {
 			s := t.getOrCreateLocked(id, now)
-			if workspace != "" {
-				s.Workspace = workspace
-			}
+			applyMeta(s)
 			s.Mode = protocol.ModeError
 			s.Subagents = 0
 			s.DoneUntil = time.Time{}
 			s.UpdatedAt = now
 		} else if t.doneTimeout > 0 {
 			s := t.getOrCreateLocked(id, now)
-			if workspace != "" {
-				s.Workspace = workspace
-			}
+			applyMeta(s)
 			s.Mode = protocol.ModeDone
 			s.Subagents = 0
 			s.DoneUntil = now.Add(t.doneTimeout)
@@ -198,9 +195,7 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 
 	default:
 		if s, ok := t.sessions[id]; ok {
-			if workspace != "" {
-				s.Workspace = workspace
-			}
+			applyMeta(s)
 			s.UpdatedAt = now
 		}
 	}
@@ -209,15 +204,22 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 }
 
 // PushApproval adds a pending human approval to the FIFO queue.
-func (t *Tracker) PushApproval(id, convID, workspace, label string) protocol.DisplaySnapshot {
+func (t *Tracker) PushApproval(id, convID, model, workspace, label string) protocol.DisplaySnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
 	now := t.now()
 	t.manual = nil
+	model = strings.TrimSpace(model)
+	if protocol.ModelFamily(model) == "" {
+		if s, ok := t.sessions[convID]; ok && protocol.ModelFamily(s.Model) != "" {
+			model = s.Model
+		}
+	}
 	t.approvals = append(t.approvals, PendingApproval{
 		ID:             id,
 		ConversationID: convID,
+		Model:          model,
 		Workspace:      workspace,
 		Label:          label,
 		CreatedAt:      now,
@@ -303,7 +305,7 @@ func (t *Tracker) Ack() protocol.DisplaySnapshot {
 }
 
 // SetManual sets an explicit display override (used by `minitoo send`).
-func (t *Tracker) SetManual(mode protocol.Mode, workspace, detail string, activeAgents int) protocol.DisplaySnapshot {
+func (t *Tracker) SetManual(mode protocol.Mode, model, workspace, detail string, activeAgents int) protocol.DisplaySnapshot {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -320,6 +322,7 @@ func (t *Tracker) SetManual(mode protocol.Mode, workspace, detail string, active
 	}
 	t.manual = &manualOverride{
 		Mode:         mode,
+		Model:        strings.TrimSpace(model),
 		Workspace:    strings.TrimSpace(workspace),
 		Detail:       strings.TrimSpace(detail),
 		ActiveAgents: activeAgents,
@@ -412,6 +415,7 @@ func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
 		head := t.approvals[0]
 		return protocol.DisplaySnapshot{
 			Mode:         protocol.ModeApprove,
+			Model:        head.Model,
 			ActiveAgents: len(t.approvals),
 			Sessions:     len(t.sessions),
 			Workspace:    head.Workspace,
@@ -423,6 +427,7 @@ func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
 	if t.manual != nil {
 		return protocol.DisplaySnapshot{
 			Mode:         t.manual.Mode,
+			Model:        t.manual.Model,
 			ActiveAgents: t.manual.ActiveAgents,
 			Sessions:     len(t.sessions),
 			Workspace:    t.manual.Workspace,
@@ -465,10 +470,12 @@ func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
 
 	workspace := ""
 	detail := ""
+	model := ""
 	updatedAt := now
 	if latestWin != nil {
 		workspace = latestWin.Workspace
 		detail = latestWin.LastTool
+		model = latestWin.Model
 		updatedAt = latestWin.UpdatedAt
 	}
 	if workspace == "" && latestAny != nil {
@@ -477,6 +484,7 @@ func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
 
 	return protocol.DisplaySnapshot{
 		Mode:         bestMode,
+		Model:        model,
 		ActiveAgents: activeAgents,
 		Sessions:     len(t.sessions),
 		Workspace:    workspace,

@@ -259,12 +259,10 @@ func runMenuBar(args []string) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(binPath, "--socket", sock)
 	if *foreground {
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		return cmd.Run()
+		return syscall.Exec(binPath, []string{binPath, "--socket", sock}, os.Environ())
 	}
+	cmd := exec.Command(binPath, "--socket", sock)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
@@ -361,6 +359,7 @@ func runSend(args []string) error {
 	socketPath := fs.String("socket", "", "Unix socket path")
 	workspace := fs.String("workspace", "", "Workspace label to render")
 	detail := fs.String("detail", "", "Optional detail subline")
+	model := fs.String("model", "", "Model name/family (claude, gemini, grok, gpt, muse, kimi, glm, cursor)")
 	agents := fs.Int("agents", 1, "Active agent count (for WORKING)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -379,6 +378,7 @@ func runSend(args []string) error {
 	resp, err := daemon.SendRequest(sock, protocol.Request{
 		Type:        protocol.RequestSend,
 		Mode:        mode,
+		Model:       *model,
 		Workspace:   *workspace,
 		Detail:      *detail,
 		ActiveCount: *agents,
@@ -443,14 +443,21 @@ func resolveSocket(cfgPath, override string) (string, error) {
 	return cfg.SocketPath, nil
 }
 
-const launchAgentLabel = "com.ronans1.cursor-minitoo"
+const (
+	launchAgentLabel        = "com.ronans1.cursor-minitoo"
+	menubarLaunchAgentLabel = "com.ronans1.cursor-minitoo.menubar"
+)
 
-func launchAgentPath() string {
+func launchAgentPathFor(label string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
-		return launchAgentLabel + ".plist"
+		return label + ".plist"
 	}
-	return filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist")
+	return filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+}
+
+func launchAgentPath() string {
+	return launchAgentPathFor(launchAgentLabel)
 }
 
 func runStart(args []string) error {
@@ -475,6 +482,19 @@ func runStart(args []string) error {
 		return fmt.Errorf("launchctl bootstrap failed: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	fmt.Printf("started %s (%s)\n", launchAgentLabel, plistPath)
+
+	if _, err := resolveMenuBarBinary(""); err == nil {
+		mbPlist := launchAgentPathFor(menubarLaunchAgentLabel)
+		if err := writeMenuBarPlist(mbPlist); err != nil {
+			return err
+		}
+		_ = exec.Command("launchctl", "bootout", domain, mbPlist).Run()
+		mbCmd := exec.Command("launchctl", "bootstrap", domain, mbPlist)
+		if out, err := mbCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("launchctl bootstrap menubar failed: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		fmt.Printf("started %s (%s)\n", menubarLaunchAgentLabel, mbPlist)
+	}
 	return nil
 }
 
@@ -487,12 +507,14 @@ func runStop(args []string) error {
 	}
 
 	stoppedAny := false
-	plistPath := launchAgentPath()
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	if _, err := os.Stat(plistPath); err == nil {
-		if err := exec.Command("launchctl", "bootout", domain, plistPath).Run(); err == nil {
-			fmt.Printf("stopped LaunchAgent %s\n", launchAgentLabel)
-			stoppedAny = true
+	for _, label := range []string{menubarLaunchAgentLabel, launchAgentLabel} {
+		plistPath := launchAgentPathFor(label)
+		if _, err := os.Stat(plistPath); err == nil {
+			if err := exec.Command("launchctl", "bootout", domain, plistPath).Run(); err == nil {
+				fmt.Printf("stopped LaunchAgent %s\n", label)
+				stoppedAny = true
+			}
 		}
 	}
 
@@ -507,6 +529,58 @@ func runStop(args []string) error {
 		fmt.Println("minitoo daemon is not running")
 	}
 	return nil
+}
+
+func writeMenuBarPlist(plistPath string) error {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return fmt.Errorf("resolve home dir: %w", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		exe = filepath.Join(home, "bin", "minitoo")
+	}
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {
+		return fmt.Errorf("create LaunchAgents dir: %w", err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".minitoo"), 0o700); err != nil {
+		return fmt.Errorf("create ~/.minitoo dir: %w", err)
+	}
+	uidDir := filepath.Dir(exe)
+	content := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>%s</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>%s</string>
+        <string>menubar</string>
+        <string>--foreground</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>StandardOutPath</key>
+    <string>%s/.minitoo/menubar.log</string>
+    <key>StandardErrorPath</key>
+    <string>%s/.minitoo/menubar.err.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>%s:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+</dict>
+</plist>
+`, menubarLaunchAgentLabel, exe, home, home, uidDir)
+	return os.WriteFile(plistPath, []byte(content), 0o644)
 }
 
 func writeDefaultPlist(plistPath string) error {
