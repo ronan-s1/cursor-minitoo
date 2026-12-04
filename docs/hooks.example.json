@@ -6,18 +6,6 @@
         "command": "minitoo hook"
       }
     ],
-    "beforeShellExecution": [
-      {
-        "command": "minitoo hook --approve",
-        "timeout": 60
-      }
-    ],
-    "beforeMCPExecution": [
-      {
-        "command": "minitoo hook --approve",
-        "timeout": 60
-      }
-    ],
     "preToolUse": [
       {
         "command": "minitoo hook"

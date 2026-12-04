@@ -14,7 +14,6 @@ const (
 	ModeWorking Mode = "WORKING"
 	ModeDone    Mode = "DONE"
 	ModeError   Mode = "ERROR"
-	ModeApprove Mode = "APPROVE"
 	ModeMeeting Mode = "MEETING"
 )
 
@@ -29,8 +28,6 @@ func ParseMode(s string) (Mode, bool) {
 		return ModeDone, true
 	case "ERROR":
 		return ModeError, true
-	case "APPROVE":
-		return ModeApprove, true
 	case "MEETING":
 		return ModeMeeting, true
 	default:
@@ -84,20 +81,6 @@ func ModelFamily(model string) string {
 	}
 }
 
-// ApprovalLabel returns a short display label describing what is being approved.
-func (e HookEvent) ApprovalLabel() string {
-	if cmd := strings.TrimSpace(e.Command); cmd != "" {
-		return "CMD " + cmd
-	}
-	if tool := strings.TrimSpace(e.ToolName); tool != "" {
-		return tool
-	}
-	if ev := strings.TrimSpace(e.HookEventName); ev != "" {
-		return ev
-	}
-	return "ACTION"
-}
-
 // WorkspaceName returns a short display label for the workspace or repo.
 func (e HookEvent) WorkspaceName() string {
 	for _, root := range e.WorkspaceRoots {
@@ -122,13 +105,11 @@ func (e HookEvent) WorkspaceName() string {
 type RequestType string
 
 const (
-	RequestHook            RequestType = "hook"
-	RequestAck             RequestType = "ack"
-	RequestStatus          RequestType = "status"
-	RequestSend            RequestType = "send"
-	RequestShutdown        RequestType = "shutdown"
-	RequestCardPending     RequestType = "card_pending"
-	RequestApproveDecision RequestType = "approve_decision"
+	RequestHook     RequestType = "hook"
+	RequestAck      RequestType = "ack"
+	RequestStatus   RequestType = "status"
+	RequestSend     RequestType = "send"
+	RequestShutdown RequestType = "shutdown"
 )
 
 // Request is an NDJSON request sent over the daemon Unix socket.
@@ -140,7 +121,6 @@ type Request struct {
 	Workspace   string      `json:"workspace,omitempty"`
 	ActiveCount int         `json:"active_count,omitempty"`
 	Detail      string      `json:"detail,omitempty"`
-	Decision    string      `json:"decision,omitempty"`
 }
 
 // DisplaySnapshot is the aggregate state rendered on the MiniToo.
@@ -193,6 +173,5 @@ func itoa(n int) string {
 type Response struct {
 	OK       bool             `json:"ok"`
 	Error    string           `json:"error,omitempty"`
-	Decision string           `json:"decision,omitempty"`
 	Snapshot *DisplaySnapshot `json:"snapshot,omitempty"`
 }

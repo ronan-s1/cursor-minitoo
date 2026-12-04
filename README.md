@@ -1,15 +1,46 @@
 # cursor-minitoo
 
-Display live Cursor Agent status, model-specific pixel-art mascots, approval alerts, and Google/Apple Calendar meeting alerts on a **Divoom MiniToo** over macOS Bluetooth Classic RFCOMM.
+Display live Cursor Agent status, model-specific pixel-art mascots, and Google/Apple Calendar meeting alerts on a **Divoom MiniToo** over macOS Bluetooth Classic RFCOMM.
 
-- **Model-specific pixel-art mascots**: Distinct 128x128 RGB888 animations for the active Cursor model — **Claude** (Clawd), **Gemini**, **Grok**, **GPT**, **Muse**, **Kimi**, **GLM**, and **Cursor/Composer** — across `MEETING` (violet clock alert), `WORKING` (bouncing), `APPROVE?` (raised arms + `?` + `CHECK CURSOR`), `DONE` (happy hop), `ERROR` (shaking + `!`), and `IDLE` (sleepy Clawd + floating `Z`).
+- **Model-specific pixel-art mascots**: Distinct 128x128 RGB888 animations for the active Cursor model — **Claude** (Clawd), **Gemini**, **Grok**, **GPT**, **Muse**, **Kimi**, **GLM**, and **Cursor/Composer** — across `MEETING` (violet clock alert), `WORKING` (bouncing), `DONE` (happy hop), `ERROR` (shaking + `!`), and `IDLE` (the last model you used, shrunk and tucked into a little bed with floating `Z`s; Cursor cube if none yet).
 - **Google Calendar & Apple Calendar meeting alerts** (`minitoo-calendar` + `minitoo-menubar`): polls macOS EventKit (including synced Google Calendar accounts and subscribed `.ics` feeds) every 15s and triggers `MEETING` 1 minute before a call starts — lighting up both the MiniToo display and a floating macOS desktop HUD until acknowledged.
 - **Fail-open Cursor hooks** (`minitoo hook`): forwards hook events over a local Unix socket (`~/.minitoo/sock`) with a 50ms timeout and always exits `0`.
-- **Approval mirror alerts** (`minitoo hook --approve`): non-blocking hooks on `beforeShellExecution` and `beforeMCPExecution` that flash `APPROVE?` on the MiniToo when a command or MCP call stays pending past a 500ms delay (avoids flickering on fast allowlisted commands; note Cursor hooks do not distinguish approval prompts from allowlisted commands running longer than 500ms).
-- **Multi-agent aggregator daemon** (`minitoo daemon`): tracks concurrent `conversation_id` sessions with priority `MEETING > APPROVE > ERROR > WORKING > DONE > IDLE`, active subagent counts, a configurable `DONE` hold timer (default `60s`), and a 5-minute stale-session TTL.
+- **Multi-agent aggregator daemon** (`minitoo daemon`): tracks concurrent `conversation_id` sessions with priority `MEETING > ERROR > WORKING > DONE > IDLE`, active subagent counts, a configurable `DONE` hold timer (default `60s`), and a 5-minute stale-session TTL.
 - **macOS menu bar & floating Meeting HUD** (`minitoo-menubar`): auto-started alongside the daemon by `minitoo start` (single-instance locked; quitting from the menu bar leaves the daemon running). Left-click the menu bar icon to Ack active alerts, or right-click for status and actions.
 - **Silent when idle**: stays quiet over Bluetooth with zero reconnect traffic until Cursor sends a hook event (or `minitoo send`).
 - **Pure-Go zstd + native RFCOMM**: `klauspost/compress/zstd` (`1 << 17` window) with optional `--zstd-cli` fallback, framed in the Divoom `0x8b` protocol and sent via `minitoo-transport` (Swift `IOBluetooth`).
+
+## How It Works
+
+```mermaid
+flowchart LR
+    subgraph Inputs
+        Cursor["Cursor IDE<br/>~/.cursor/hooks.json"] -->|50ms fail-open| Hook["minitoo hook"]
+        Cal["Google / Apple Calendar<br/>macOS EventKit"] -->|15s poll| CalBin["minitoo-calendar<br/>Swift EventKit"]
+        CLI["CLI<br/>ack · send · status"]
+    end
+
+    Sock(("~/.minitoo/sock<br/>NDJSON Unix socket"))
+    Hook --> Sock
+    CLI --> Sock
+
+    subgraph Daemon["minitoo daemon (LaunchAgent)"]
+        Tracker["State Tracker<br/>MEETING > ERROR > WORKING<br/>> DONE > IDLE"]
+        Render["Renderer & Encoder<br/>250ms debounce · 128x128 RGB888<br/>model mascots · zstd · 0x8b"]
+        Tracker --> Render
+    end
+
+    Sock --> Tracker
+    CalBin --> Tracker
+
+    subgraph Outputs
+        Transport["minitoo-transport<br/>Swift IOBluetooth RFCOMM"] --> Device["Divoom MiniToo<br/>128x128 display"]
+        MenuBar["minitoo-menubar<br/>Menu bar + Meeting HUD"]
+    end
+
+    Render --> Transport
+    Sock <-->|1s status poll / ACK| MenuBar
+```
 
 ## Requirements
 
@@ -68,10 +99,6 @@ All settings can also be overridden via `MINITOO_*` environment variables (`MINI
 Safely merge `minitoo` into `~/.cursor/hooks.json` without disturbing existing hooks (such as `rtk hook cursor`):
 
 ```bash
-# Status display + APPROVE? alert on Shell & MCP approval prompts
-minitoo install-hooks --approve
-
-# Status display only (no APPROVE? screen)
 minitoo install-hooks
 ```
 
@@ -99,16 +126,15 @@ minitoo daemon --dry-run
 # Inspect current state
 minitoo status
 
-# Clear MEETING, APPROVE, DONE, or ERROR state early
+# Clear MEETING, DONE, or ERROR state early
 minitoo ack
 
 # Manually test a display mode (optionally with a model mascot: claude, gemini, grok, gpt, muse, kimi, glm, cursor)
 minitoo send --workspace Work --detail "DAILY STANDUP" MEETING
 minitoo send --model gemini --workspace cursor-minitoo --agents 2 WORKING
-minitoo send --model claude --workspace cursor-minitoo --detail "CMD DEPLOY" APPROVE
 minitoo send --model gpt --workspace cursor-minitoo --detail Shell ERROR
 minitoo send --model grok --workspace cursor-minitoo DONE
-minitoo send IDLE
+minitoo send --model gemini IDLE
 ```
 
 Daemon and menu bar logs are written to `~/.minitoo/daemon.err.log` and `~/.minitoo/menubar.err.log`.

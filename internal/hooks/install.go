@@ -17,51 +17,17 @@ var EventNames = []string{
 	"postToolUseFailure",
 	"subagentStart",
 	"subagentStop",
-	"afterShellExecution",
-	"afterMCPExecution",
 	"stop",
 	"sessionEnd",
 }
 
-// ApprovalEventNames is the list of Cursor permission-gating hooks for `--approve`.
-var ApprovalEventNames = []string{
+// obsoleteEventNames are hook events registered by older versions (including --approve)
+// that Install cleans up on upgrade while preserving unrelated commands.
+var obsoleteEventNames = []string{
 	"beforeShellExecution",
 	"beforeMCPExecution",
-}
-
-// InstallApprovalHooks merges `minitoo hook --approve` into beforeShellExecution and beforeMCPExecution.
-func InstallApprovalHooks(hooksPath, command string, timeoutSec int) error {
-	if hooksPath == "" {
-		hooksPath = DefaultHooksPath()
-	}
-	if strings.TrimSpace(command) == "" {
-		command = "minitoo hook --approve"
-	}
-	if timeoutSec <= 0 {
-		timeoutSec = 60
-	}
-
-	root, hooksMap, err := loadHooksFile(hooksPath)
-	if err != nil {
-		return err
-	}
-
-	for _, event := range ApprovalEventNames {
-		entries := hooksMap[event]
-		if !containsCommand(entries, command) {
-			entries = append(entries, map[string]any{
-				"command": command,
-				"timeout": timeoutSec,
-			})
-		}
-		hooksMap[event] = entries
-	}
-
-	root["hooks"] = hooksMap
-	if _, ok := root["version"]; !ok {
-		root["version"] = 1
-	}
-	return writeHooksFile(hooksPath, root)
+	"afterShellExecution",
+	"afterMCPExecution",
 }
 
 // DefaultHooksPath returns ~/.cursor/hooks.json.
@@ -86,6 +52,25 @@ func Install(hooksPath, command string) error {
 	root, hooksMap, err := loadHooksFile(hooksPath)
 	if err != nil {
 		return err
+	}
+
+	for _, event := range obsoleteEventNames {
+		entries, ok := hooksMap[event]
+		if !ok {
+			continue
+		}
+		filtered := make([]any, 0, len(entries))
+		for _, entry := range entries {
+			if matchesUninstallCommand(entry, command) {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		if len(filtered) == 0 {
+			delete(hooksMap, event)
+		} else {
+			hooksMap[event] = filtered
+		}
 	}
 
 	for _, event := range EventNames {

@@ -37,16 +37,6 @@ type Options struct {
 	Now         func() time.Time
 }
 
-// PendingApproval represents a Cursor tool/command waiting for a MiniToo button press.
-type PendingApproval struct {
-	ID             string
-	ConversationID string
-	Model          string
-	Workspace      string
-	Label          string
-	CreatedAt      time.Time
-}
-
 // MeetingAlert represents an upcoming calendar meeting alert held until acknowledged.
 type MeetingAlert struct {
 	ID          string
@@ -63,9 +53,9 @@ type Tracker struct {
 	staleTTL    time.Duration
 	now         func() time.Time
 	sessions    map[string]*Session
-	approvals   []PendingApproval
 	meetings    []MeetingAlert
 	manual      *manualOverride
+	lastModel   string
 }
 
 // NewTracker creates a new session state tracker.
@@ -108,6 +98,9 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 		}
 		if model != "" && (protocol.ModelFamily(model) != "" || s.Model == "") {
 			s.Model = model
+		}
+		if protocol.ModelFamily(s.Model) != "" {
+			t.lastModel = s.Model
 		}
 	}
 
@@ -203,45 +196,6 @@ func (t *Tracker) ApplyHook(ev protocol.HookEvent) protocol.DisplaySnapshot {
 	return t.snapshotLocked(now)
 }
 
-// PushApproval adds a pending human approval to the FIFO queue.
-func (t *Tracker) PushApproval(id, convID, model, workspace, label string) protocol.DisplaySnapshot {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	now := t.now()
-	t.manual = nil
-	model = strings.TrimSpace(model)
-	if protocol.ModelFamily(model) == "" {
-		if s, ok := t.sessions[convID]; ok && protocol.ModelFamily(s.Model) != "" {
-			model = s.Model
-		}
-	}
-	t.approvals = append(t.approvals, PendingApproval{
-		ID:             id,
-		ConversationID: convID,
-		Model:          model,
-		Workspace:      workspace,
-		Label:          label,
-		CreatedAt:      now,
-	})
-	return t.snapshotLocked(now)
-}
-
-// PopApproval removes a pending approval by ID.
-func (t *Tracker) PopApproval(id string) protocol.DisplaySnapshot {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	now := t.now()
-	for i, a := range t.approvals {
-		if a.ID == id {
-			t.approvals = append(t.approvals[:i], t.approvals[i+1:]...)
-			break
-		}
-	}
-	return t.snapshotLocked(now)
-}
-
 // SetMeeting queues a meeting alert (highest priority, held in FIFO order until Ack).
 func (t *Tracker) SetMeeting(id, title, calendar string, startsAt time.Time) protocol.DisplaySnapshot {
 	t.mu.Lock()
@@ -314,6 +268,9 @@ func (t *Tracker) SetManual(mode protocol.Mode, model, workspace, detail string,
 		t.meetings = nil
 		t.manual = nil
 		t.sessions = make(map[string]*Session)
+		if m := strings.TrimSpace(model); protocol.ModelFamily(m) != "" {
+			t.lastModel = m
+		}
 		return t.snapshotLocked(now)
 	}
 	var doneUntil time.Time
@@ -397,7 +354,17 @@ func modePriority(m protocol.Mode) int {
 	}
 }
 
+// snapshotLocked builds the snapshot and, when idle, falls back to the last
+// model family seen so the idle screen shows the AI you were last using.
 func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
+	snap := t.buildSnapshotLocked(now)
+	if snap.Mode == protocol.ModeIdle && protocol.ModelFamily(snap.Model) == "" {
+		snap.Model = t.lastModel
+	}
+	return snap
+}
+
+func (t *Tracker) buildSnapshotLocked(now time.Time) protocol.DisplaySnapshot {
 	if len(t.meetings) > 0 {
 		head := t.meetings[0]
 		return protocol.DisplaySnapshot{
@@ -408,19 +375,6 @@ func (t *Tracker) snapshotLocked(now time.Time) protocol.DisplaySnapshot {
 			Detail:       head.Title,
 			MeetingStart: head.StartsAt,
 			UpdatedAt:    head.TriggeredAt,
-		}
-	}
-
-	if len(t.approvals) > 0 {
-		head := t.approvals[0]
-		return protocol.DisplaySnapshot{
-			Mode:         protocol.ModeApprove,
-			Model:        head.Model,
-			ActiveAgents: len(t.approvals),
-			Sessions:     len(t.sessions),
-			Workspace:    head.Workspace,
-			Detail:       head.Label,
-			UpdatedAt:    head.CreatedAt,
 		}
 	}
 

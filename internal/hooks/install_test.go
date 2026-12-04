@@ -93,7 +93,8 @@ func TestInstallAndUninstallCommandMatching(t *testing.T) {
   "version": 1,
   "hooks": {
     "beforeShellExecution": [
-      {"command": "echo /opt/bin/minitoo hook --approve"}
+      {"command": "echo /opt/bin/minitoo hook --approve"},
+      {"command": "minitoo hook --approve"}
     ]
   }
 }
@@ -102,12 +103,10 @@ func TestInstallAndUninstallCommandMatching(t *testing.T) {
 		t.Fatalf("write existing: %v", err)
 	}
 
-	// Unrelated echo command must NOT suppress installation and must survive uninstall.
+	// Unrelated echo command must NOT suppress installation and must survive uninstall,
+	// while legacy `minitoo hook --approve` entries are cleaned up on uninstall.
 	if err := Install(path, "minitoo hook"); err != nil {
 		t.Fatalf("Install: %v", err)
-	}
-	if err := InstallApprovalHooks(path, "minitoo hook --approve", 5); err != nil {
-		t.Fatalf("InstallApprovalHooks: %v", err)
 	}
 
 	// Verify 0600 permissions were preserved.
@@ -119,6 +118,9 @@ func TestInstallAndUninstallCommandMatching(t *testing.T) {
 		t.Fatalf("expected permissions 0600 preserved, got %04o", got)
 	}
 
+	if err := Uninstall(path, "minitoo hook"); err != nil {
+		t.Fatalf("Uninstall: %v", err)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read hooks.json: %v", err)
@@ -129,21 +131,11 @@ func TestInstallAndUninstallCommandMatching(t *testing.T) {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if len(parsed.Hooks["beforeShellExecution"]) != 2 {
-		t.Fatalf("expected echo + minitoo hook --approve, got %+v", parsed.Hooks["beforeShellExecution"])
-	}
-
-	if err := Uninstall(path, "minitoo hook"); err != nil {
-		t.Fatalf("Uninstall: %v", err)
-	}
-	data, _ = os.ReadFile(path)
-	parsed.Hooks = nil
-	_ = json.Unmarshal(data, &parsed)
 	if len(parsed.Hooks["beforeShellExecution"]) != 1 || parsed.Hooks["beforeShellExecution"][0]["command"] != "echo /opt/bin/minitoo hook --approve" {
-		t.Fatalf("unrelated echo command was removed: %+v", parsed.Hooks["beforeShellExecution"])
+		t.Fatalf("expected only unrelated echo command remaining, got %+v", parsed.Hooks["beforeShellExecution"])
 	}
 
-	// Custom wrapper installed with --command and --approve must have both removed on uninstall,
+	// Custom wrapper installed with --command must be removed on uninstall,
 	// while unrelated subcommands like "wrapper audit" are preserved.
 	if err := os.WriteFile(path, []byte(`{
   "version": 1,
@@ -159,9 +151,6 @@ func TestInstallAndUninstallCommandMatching(t *testing.T) {
 	}
 	if err := Install(path, "/usr/local/bin/my-wrapper"); err != nil {
 		t.Fatalf("Install custom: %v", err)
-	}
-	if err := InstallApprovalHooks(path, "/usr/local/bin/my-wrapper --approve", 5); err != nil {
-		t.Fatalf("InstallApprovalHooks custom: %v", err)
 	}
 	if err := Uninstall(path, "/usr/local/bin/my-wrapper"); err != nil {
 		t.Fatalf("Uninstall custom: %v", err)
@@ -201,5 +190,62 @@ func TestLoadRejectsNonArrayHookShape(t *testing.T) {
 	after, err := os.ReadFile(path)
 	if err != nil || string(after) != raw {
 		t.Fatalf("hooks.json was modified despite error: err=%v", err)
+	}
+}
+
+func TestInstallCleansUpObsoleteHooks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hooks.json")
+
+	existing := `{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {"command": "rtk hook cursor"},
+      {"command": "minitoo hook --approve", "timeout": 5}
+    ],
+    "beforeMCPExecution": [
+      {"command": "/usr/local/bin/minitoo hook --approve", "timeout": 5}
+    ],
+    "afterShellExecution": [
+      {"command": "minitoo hook"}
+    ],
+    "afterMCPExecution": [
+      {"command": "other-tool hook"},
+      {"command": "minitoo hook"}
+    ]
+  }
+}
+`
+	if err := os.WriteFile(path, []byte(existing), 0o600); err != nil {
+		t.Fatalf("write existing: %v", err)
+	}
+
+	if err := Install(path, "minitoo hook"); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read hooks.json: %v", err)
+	}
+	var parsed struct {
+		Hooks map[string][]map[string]any `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	if len(parsed.Hooks["beforeShellExecution"]) != 1 || parsed.Hooks["beforeShellExecution"][0]["command"] != "rtk hook cursor" {
+		t.Fatalf("expected only rtk hook remaining on beforeShellExecution, got %+v", parsed.Hooks["beforeShellExecution"])
+	}
+	if _, exists := parsed.Hooks["beforeMCPExecution"]; exists {
+		t.Fatalf("expected beforeMCPExecution to be removed, got %+v", parsed.Hooks["beforeMCPExecution"])
+	}
+	if _, exists := parsed.Hooks["afterShellExecution"]; exists {
+		t.Fatalf("expected afterShellExecution to be removed, got %+v", parsed.Hooks["afterShellExecution"])
+	}
+	if len(parsed.Hooks["afterMCPExecution"]) != 1 || parsed.Hooks["afterMCPExecution"][0]["command"] != "other-tool hook" {
+		t.Fatalf("expected only other-tool remaining on afterMCPExecution, got %+v", parsed.Hooks["afterMCPExecution"])
 	}
 }

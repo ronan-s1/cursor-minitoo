@@ -368,7 +368,7 @@ final class MiniTooMenuBarController: NSObject {
 
     private func isAckable(_ mode: String) -> Bool {
         switch mode {
-        case "MEETING", "APPROVE", "ERROR", "DONE":
+        case "MEETING", "ERROR", "DONE":
             return true
         default:
             return false
@@ -421,13 +421,6 @@ final class MiniTooMenuBarController: NSObject {
             button.toolTip = "Click to Ack meeting alert: \(short) (Right-click for menu)"
             ackItem.title = "✓ Ack Meeting: \(short)"
             statusLineItem.title = workspace.isEmpty ? "MEETING — \(short)" : "MEETING (\(workspace)) — \(short)"
-
-        case "APPROVE":
-            let short = detail.isEmpty ? "Approval" : String(detail.prefix(18))
-            setButton(button, symbol: "exclamationmark.bubble.fill", title: " Approve?")
-            button.toolTip = "Click to Ack approval alert: \(short) (Right-click for menu)"
-            ackItem.title = "✓ Ack Approval: \(short)"
-            statusLineItem.title = "APPROVE? — \(short)"
 
         case "ERROR":
             let short = detail.isEmpty ? "Error" : String(detail.prefix(18))

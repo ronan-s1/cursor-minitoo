@@ -52,7 +52,7 @@ var clawdWorkStep = [8]string{
 	"..O......O..",
 }
 
-var clawdApproveRaised = [8]string{
+var clawdArmsRaised = [8]string{
 	"..OOOOOOOO..",
 	"OOOEOOOOEOOO",
 	"OOOOOOOOOOOO",
@@ -73,33 +73,15 @@ func drawClawdScene(frame []byte, mode protocol.Mode, pal palette, frameIdx, fra
 
 	switch mode {
 	case protocol.ModeIdle:
-		yOff := 0
-		if frameIdx >= frameCount/2 {
-			yOff = 1
-		}
-		drawClawdSprite(frame, baseX, baseY+yOff, scale, clawdIdleBase, clawdBody)
+		drawClawdSprite(frame, baseX, baseY, scale, clawdIdleBase, clawdBody)
 		// Sleepy horizontal eyes.
-		eyeY := baseY + yOff + 1*scale + 2
+		eyeY := baseY + 1*scale + 2
 		drawRect(frame, baseX+3*scale, eyeY, scale, 2, clawdEye)
 		drawRect(frame, baseX+8*scale, eyeY, scale, 2, clawdEye)
-		// Gentle floating Z in the upper-right.
-		zShift := (frameIdx * 2) % 6
-		drawText(frame, 106, 32-zShift, "Z", 1, pal.bright)
 
 	case protocol.ModeWorking:
 		yOff := -absInt(bob) * 2
 		drawClawdSprite(frame, baseX, baseY+yOff, scale, clawdBase, clawdBody)
-
-	case protocol.ModeApprove:
-		sprite := clawdBase
-		yOff := 0
-		if frameIdx%2 == 1 {
-			sprite = clawdApproveRaised
-			yOff = -2
-		}
-		drawClawdSprite(frame, baseX-4, baseY+yOff, scale, sprite, clawdBody)
-		// Steady '?' beside Clawd (no flashing).
-		drawText(frame, 104, 28, "?", 2, pal.accent)
 
 	case protocol.ModeDone:
 		yOff := -absInt(bob) * 3
@@ -119,7 +101,7 @@ func drawClawdScene(frame []byte, mode protocol.Mode, pal palette, frameIdx, fra
 		sprite := clawdBase
 		yOff := -absInt(bob) * 2
 		if frameIdx%2 == 1 {
-			sprite = clawdApproveRaised
+			sprite = clawdArmsRaised
 		}
 		drawClawdSprite(frame, baseX-4, baseY+yOff, scale, sprite, clawdBody)
 		// Compact clock icon beside Clawd.

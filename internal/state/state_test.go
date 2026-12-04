@@ -191,7 +191,7 @@ func TestStaleSessionEviction(t *testing.T) {
 	}
 }
 
-func TestMeetingPriorityAboveApproveAndHeldUntilAck(t *testing.T) {
+func TestMeetingPriorityAboveErrorAndHeldUntilAck(t *testing.T) {
 	now := time.Date(2026, 12, 3, 14, 59, 0, 0, time.UTC)
 	tracker := NewTracker(Options{
 		DoneTimeout: 60 * time.Second,
@@ -204,19 +204,15 @@ func TestMeetingPriorityAboveApproveAndHeldUntilAck(t *testing.T) {
 		t.Fatalf("expected model gemini-4-neon, got %q", snap.Model)
 	}
 	// Placeholder model values like "headless" must not clobber a known session model.
-	tracker.ApplyHook(protocol.HookEvent{ConversationID: "c1", HookEventName: "preToolUse", Model: "headless", ToolName: "Shell"})
-	if snap := tracker.Snapshot(); snap.Model != "gemini-4-neon" {
-		t.Fatalf("expected headless not to clobber gemini-4-neon, got %q", snap.Model)
-	}
-	tracker.PushApproval("card-1", "c1", "headless", "app", "CMD deploy")
-	if snap := tracker.Snapshot(); snap.Mode != protocol.ModeApprove || snap.Model != "gemini-4-neon" {
-		t.Fatalf("expected APPROVE inheriting session model over headless, got %+v", snap)
+	tracker.ApplyHook(protocol.HookEvent{ConversationID: "c1", HookEventName: "postToolUseFailure", Model: "headless", ToolName: "Shell"})
+	if snap := tracker.Snapshot(); snap.Mode != protocol.ModeError || snap.Model != "gemini-4-neon" {
+		t.Fatalf("expected ERROR keeping gemini-4-neon over headless, got %+v", snap)
 	}
 
-	// Meeting alert must outrank APPROVE.
+	// Meeting alert must outrank ERROR.
 	snap := tracker.SetMeeting("mtg-1@123", "Design Review", "Work", now.Add(1*time.Minute))
 	if snap.Mode != protocol.ModeMeeting || snap.Detail != "Design Review" || snap.Workspace != "Work" {
-		t.Fatalf("expected MEETING outranking APPROVE, got %+v", snap)
+		t.Fatalf("expected MEETING outranking ERROR, got %+v", snap)
 	}
 
 	// Must remain held across ticks until Ack.
@@ -226,10 +222,10 @@ func TestMeetingPriorityAboveApproveAndHeldUntilAck(t *testing.T) {
 		t.Fatalf("expected MEETING to stay held until Ack, got changed=%v snap=%+v", changed, snap)
 	}
 
-	// Ack clears MEETING and falls back to remaining state.
+	// Ack clears MEETING and falls back to remaining ERROR state.
 	snap = tracker.Ack()
-	if snap.Mode != protocol.ModeApprove {
-		t.Fatalf("expected APPROVE after acking meeting, got %+v", snap)
+	if snap.Mode != protocol.ModeError {
+		t.Fatalf("expected ERROR after acking meeting, got %+v", snap)
 	}
 }
 
@@ -244,7 +240,7 @@ func TestMeetingQueueAdvancesInOrderOnAck(t *testing.T) {
 	start1 := now.Add(1 * time.Minute)
 	start2 := now.Add(2 * time.Minute)
 
-	tracker.PushApproval("card-1", "c1", "", "app", "CMD deploy")
+	tracker.ApplyHook(protocol.HookEvent{ConversationID: "c1", HookEventName: "beforeSubmitPrompt", WorkspaceRoots: []string{"/code/app"}})
 	snap := tracker.SetMeeting("mtg-1@1", "Design Review", "Work", start1)
 	if snap.Mode != protocol.ModeMeeting || snap.Detail != "Design Review" || !snap.MeetingStart.Equal(start1) {
 		t.Fatalf("expected first meeting, got %+v", snap)
@@ -268,10 +264,10 @@ func TestMeetingQueueAdvancesInOrderOnAck(t *testing.T) {
 		t.Fatalf("expected second meeting after first ack, got %+v", snap)
 	}
 
-	// Second Ack clears the last meeting and reveals APPROVE underneath.
+	// Second Ack clears the last meeting and reveals WORKING underneath.
 	snap = tracker.Ack()
-	if snap.Mode != protocol.ModeApprove {
-		t.Fatalf("expected APPROVE after acking all meetings, got %+v", snap)
+	if snap.Mode != protocol.ModeWorking {
+		t.Fatalf("expected WORKING after acking all meetings, got %+v", snap)
 	}
 }
 
@@ -305,5 +301,55 @@ func TestWinningSessionDoesNotBorrowOtherSessionModel(t *testing.T) {
 	}
 	if snap.Model != "" {
 		t.Fatalf("expected winning ERROR session with no model to keep Model empty, got %q", snap.Model)
+	}
+}
+
+func TestIdleRemembersResolvedSessionModelAfterInterleaving(t *testing.T) {
+	now := time.Date(2026, 12, 3, 15, 0, 0, 0, time.UTC)
+	tracker := NewTracker(Options{
+		DoneTimeout: 0,
+		StaleTTL:    5 * time.Minute,
+		Now:         func() time.Time { return now },
+	})
+
+	// Gemini session starts.
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "gemini-conv",
+		HookEventName:  "beforeSubmitPrompt",
+		Model:          "gemini-4-neon",
+	})
+
+	// Claude session runs next.
+	now = now.Add(1 * time.Second)
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "claude-conv",
+		HookEventName:  "beforeSubmitPrompt",
+		Model:          "claude-4.5-sonnet",
+	})
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "claude-conv",
+		HookEventName:  "sessionEnd",
+	})
+
+	// Gemini session resumes with an unrecognized model string ("headless").
+	now = now.Add(1 * time.Second)
+	tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "gemini-conv",
+		HookEventName:  "preToolUse",
+		Model:          "headless",
+		ToolName:       "Shell",
+	})
+
+	// Gemini session ends -> IDLE should still show Gemini.
+	now = now.Add(1 * time.Second)
+	snap := tracker.ApplyHook(protocol.HookEvent{
+		ConversationID: "gemini-conv",
+		HookEventName:  "sessionEnd",
+	})
+	if snap.Mode != protocol.ModeIdle {
+		t.Fatalf("expected IDLE, got %+v", snap)
+	}
+	if got := protocol.ModelFamily(snap.Model); got != "gemini" {
+		t.Fatalf("expected IDLE to remember gemini, got model=%q (family=%q)", snap.Model, got)
 	}
 }

@@ -36,11 +36,6 @@ type Daemon struct {
 	readyCh     chan struct{}
 	readyMu     sync.Once
 	cancel      context.CancelFunc
-
-	cardsMu   sync.Mutex
-	cards     []*pendingCard
-	cardSeq   uint64
-	cardDelay time.Duration
 }
 
 // New constructs a Daemon from config and transport.
@@ -65,7 +60,6 @@ func New(cfg config.Config, tr transport.Transport, logger *log.Logger) *Daemon 
 		dirtyCh:      make(chan struct{}, 1),
 		immediateCh:  make(chan struct{}, 1),
 		readyCh:      make(chan struct{}),
-		cardDelay:    cardShowDelay,
 	}
 }
 
@@ -372,7 +366,6 @@ func (d *Daemon) renderLoop(ctx context.Context) {
 			flush()
 
 		case <-ticker.C:
-			d.expireCards()
 			snap, changed := d.tracker.Tick()
 			if changed || snap.VisualKey() != lastSentKey || (!lastSendOK && snap.Mode != protocol.ModeIdle) {
 				flush()
@@ -405,26 +398,10 @@ func (d *Daemon) handleConn(conn net.Conn) {
 			return
 		}
 		snap = d.tracker.ApplyHook(*req.Hook)
-		if d.clearCardsForEvent(*req.Hook) {
-			snap = d.tracker.Snapshot()
-		}
 		d.notifyDirty()
 
-	case protocol.RequestCardPending:
-		if req.Hook == nil {
-			d.writeResponse(conn, protocol.Response{OK: false, Error: "missing hook payload"})
-			return
-		}
-		d.cardPending(*req.Hook)
-		snap = d.tracker.Snapshot()
-
 	case protocol.RequestAck:
-		if s, clearedMeeting := d.tracker.AckMeeting(); clearedMeeting {
-			snap = s
-		} else {
-			d.removeCards(func(*pendingCard) bool { return true })
-			snap = d.tracker.Ack()
-		}
+		snap = d.tracker.Ack()
 		d.notifyDirty()
 
 	case protocol.RequestStatus:
@@ -438,14 +415,6 @@ func (d *Daemon) handleConn(conn net.Conn) {
 		}
 		snap = d.tracker.SetManual(mode, req.Model, req.Workspace, req.Detail, req.ActiveCount)
 		d.notifyDirty()
-
-	case protocol.RequestApproveDecision:
-		if err := d.decide(req.Decision); err != nil {
-			d.writeResponse(conn, protocol.Response{OK: false, Error: err.Error()})
-			return
-		}
-		d.writeResponse(conn, protocol.Response{OK: true, Decision: req.Decision})
-		return
 
 	case protocol.RequestShutdown:
 		d.writeResponse(conn, protocol.Response{OK: true})

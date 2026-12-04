@@ -47,10 +47,6 @@ func main() {
 		err = runAck(args)
 	case "menubar":
 		err = runMenuBar(args)
-	case "approve":
-		err = runApproveDecision(args, "allow")
-	case "deny":
-		err = runApproveDecision(args, "deny")
 	case "status":
 		err = runStatus(args)
 	case "send":
@@ -81,13 +77,11 @@ Commands:
   daemon           Run the background MiniToo display daemon in the foreground
   start            Start the macOS LaunchAgent background daemon
   stop             Stop the background daemon (LaunchAgent or foreground)
-  hook             Read a Cursor hook event from stdin and forward to daemon (fail-open; --approve to gate)
-  ack              Clear MEETING, APPROVE, DONE, or ERROR state on the display
+  hook             Read a Cursor hook event from stdin and forward to daemon (fail-open)
+  ack              Clear MEETING, DONE, or ERROR state on the display
   menubar          Launch the macOS menu bar status & 1-click Ack button
-  approve          Approve the oldest pending MiniToo approval from CLI
-  deny             Deny the oldest pending MiniToo approval from CLI
   status           Show current daemon and display state
-  send <MODE>      Manually set display mode (MEETING, APPROVE, WORKING, ERROR, DONE, IDLE)
+  send <MODE>      Manually set display mode (MEETING, WORKING, ERROR, DONE, IDLE)
   install-hooks    Safely merge minitoo hooks into ~/.cursor/hooks.json
   uninstall-hooks  Remove minitoo hooks from ~/.cursor/hooks.json
 `)
@@ -185,7 +179,6 @@ func runHook(args []string) {
 	cfgPath := fs.String("config", "", "")
 	socketPath := fs.String("socket", "", "")
 	timeout := fs.Duration("timeout", 50*time.Millisecond, "")
-	approve := fs.Bool("approve", false, "")
 	_ = fs.Parse(args)
 
 	cfg, err := config.Load(*cfgPath)
@@ -206,40 +199,10 @@ func runHook(args []string) {
 		return
 	}
 
-	// Approval hooks print no decision so Cursor applies its normal policy and shows its own card.
-	reqType := protocol.RequestHook
-	if *approve {
-		reqType = protocol.RequestCardPending
-	}
 	_, _ = daemon.SendRequest(sock, protocol.Request{
-		Type: reqType,
+		Type: protocol.RequestHook,
 		Hook: &ev,
 	}, *timeout)
-}
-
-func runApproveDecision(args []string, decision string) error {
-	fs := flag.NewFlagSet(decision, flag.ContinueOnError)
-	cfgPath := fs.String("config", "", "Path to config.json")
-	socketPath := fs.String("socket", "", "Unix socket path")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	sock, err := resolveSocket(*cfgPath, *socketPath)
-	if err != nil {
-		return err
-	}
-	resp, err := daemon.SendRequest(sock, protocol.Request{
-		Type:     protocol.RequestApproveDecision,
-		Decision: decision,
-	}, 1*time.Second)
-	if err != nil {
-		return err
-	}
-	if !resp.OK {
-		return fmt.Errorf("%s", resp.Error)
-	}
-	fmt.Printf("resolved approval: %s\n", resp.Decision)
-	return nil
 }
 
 func runMenuBar(args []string) error {
@@ -365,11 +328,11 @@ func runSend(args []string) error {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return fmt.Errorf("usage: minitoo send [flags] <MEETING|APPROVE|WORKING|ERROR|DONE|IDLE>")
+		return fmt.Errorf("usage: minitoo send [flags] <MEETING|WORKING|ERROR|DONE|IDLE>")
 	}
 	mode, ok := protocol.ParseMode(fs.Arg(0))
 	if !ok {
-		return fmt.Errorf("invalid mode %q (expected MEETING, APPROVE, WORKING, ERROR, DONE, or IDLE)", fs.Arg(0))
+		return fmt.Errorf("invalid mode %q (expected MEETING, WORKING, ERROR, DONE, or IDLE)", fs.Arg(0))
 	}
 	sock, err := resolveSocket(*cfgPath, *socketPath)
 	if err != nil {
@@ -399,20 +362,12 @@ func runInstallHooks(args []string) error {
 	fs := flag.NewFlagSet("install-hooks", flag.ContinueOnError)
 	path := fs.String("path", hooks.DefaultHooksPath(), "Path to Cursor hooks.json")
 	command := fs.String("command", "minitoo hook", "Hook command to register")
-	withApprove := fs.Bool("approve", false, "Also register beforeShellExecution and beforeMCPExecution approval hooks")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	target := config.ExpandHome(*path)
 	if err := hooks.Install(target, *command); err != nil {
 		return err
-	}
-	if *withApprove {
-		if err := hooks.InstallApprovalHooks(target, *command+" --approve", 5); err != nil {
-			return err
-		}
-		fmt.Printf("installed minitoo status + approval hooks into %s\n", target)
-		return nil
 	}
 	fmt.Printf("installed minitoo hooks into %s\n", target)
 	return nil
